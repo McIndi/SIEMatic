@@ -29,6 +29,10 @@ see the [documentation](https://www.mcindi.com/SIEMatic/). `rundev` creates the
 `rundev-superuser.txt`. The ignored file is overwritten with a new password
 each time the command starts.
 
+## Delve or SIEMatic?
+
+SIEMatic is built for security audit and detection. If you want a general data workbench instead, where a search can call HTTP APIs, run SQL, read files and send email, use [Delve](https://github.com/McIndi/delve), the open-source (AGPL-3.0) sibling project.
+
 ## License
 
 SIEMatic is distributed under the Business Source License 1.1 with an Additional
