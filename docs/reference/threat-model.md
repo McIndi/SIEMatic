@@ -1,23 +1,8 @@
-# Security Policy
+# Threat model
 
-SIEMatic is early-release alpha software (see [README](README.md)). Report
-issues promptly so they can be triaged against that status.
-
-## Reporting a vulnerability
-
-Email **security@mcindi.com** with a description of the issue, the affected
-version or commit, and reproduction steps. Do not open a public GitHub issue
-for a suspected vulnerability. Expect an acknowledgment within 5 business
-days. We'll coordinate a fix and disclosure timeline with you before any
-public write-up.
-
-## Supported versions
-
-SIEMatic has not yet published a versioned release (see `PROJECT_STATUS.md`,
-milestone M0). Until a `1.0` line exists, only the `main` branch is
-supported; fixes land there first.
-
-## Threat model note
+To report a vulnerability, follow the [security policy](https://github.com/McIndi/SIEMatic/security/policy).
+This page records what the project protects, what it assumes, and the
+known gaps. Update it when the attack surface changes.
 
 SIEMatic ingests and indexes security events from agents and crawlers, then
 exposes them through a Django web UI and REST API. The main trust boundaries

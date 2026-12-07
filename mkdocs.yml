@@ -64,6 +64,7 @@ nav:
       - REST API: reference/rest-api.md
       - Settings and Environment Variables: reference/settings-and-env-vars.md
       - Python API: reference/python-api.md
+      - Threat Model: reference/threat-model.md
       - Known Limitations: reference/known-limitations.md
   - History:
       - Path to MVP: history/plan_for_mvp.md
