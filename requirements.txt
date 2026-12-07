@@ -69,7 +69,7 @@ shellingham==1.5.4
 six==1.17.0
 sqlparse==0.6.0
 tempora==5.12.0
-Twisted==26.10.0rc1
+Twisted==26.10.0
 txaio==26.6.1
 typer==0.27.2
 typer-slim==0.24.0
