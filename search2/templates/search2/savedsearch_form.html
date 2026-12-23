@@ -29,15 +29,19 @@
 <div class="col-12 col-md-6 mb-4 mb-md-0">
     <div class="card h-100">
     <div class="card-header bg-primary text-white">
-        <h2 class="mb-0" style="font-size:1.5rem;">{% if form.instance.pk %}Edit{% else %}Create{% endif %} Saved Search</h2>
+        <h2 class="mb-0" style="font-size:1.5rem;">{% if read_only %}View{% elif form.instance.pk %}Edit{% else %}Create{% endif %} Saved Search</h2>
     </div>
     <div class="card-body">
         <form method="post" class="needs-validation" novalidate>
         {% csrf_token %}
         {{ form|crispy }}
+        {% if read_only %}
+        <a href="{% url 'savedsearch_list' %}" class="btn btn-secondary">Back</a>
+        {% else %}
         <button type="submit" class="btn btn-primary">Save</button>
         <button type="submit" name="preview" value="1" class="btn btn-outline-info ms-2">Preview</button>
         <a href="{% url 'savedsearch_list' %}" class="btn btn-secondary ms-2">Cancel</a>
+        {% endif %}
         </form>
     </div>
     </div>
