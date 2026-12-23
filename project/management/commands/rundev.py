@@ -352,8 +352,13 @@ class Command(BaseCommand):
             f'PASSWORD={password}\n'
         )
         try:
-            path.write_text(contents, encoding='utf-8')
-            path.chmod(0o600)
+            # Create the file owner-only from the start, so the password is
+            # never readable under the default umask. Remove any older file
+            # first so its looser mode is not kept.
+            path.unlink(missing_ok=True)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                handle.write(contents)
         except OSError as exc:
             raise CommandError(
                 'Could not write development superuser credentials to '

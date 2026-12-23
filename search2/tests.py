@@ -321,6 +321,17 @@ class PipelineArgumentErrorTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('error', response.json())
 
+    def test_api_hides_unexpected_error_text(self):
+        user = get_user_model().objects.create_user(username='hiddenerroruser', password='testpass')
+        client = APIClient()
+        client.force_authenticate(user=user)
+        with patch('search2.api.run_pipeline', side_effect=RuntimeError('secret internal detail')):
+            response = client.post(
+                reverse('search2_run_api'), {'query': 'search --limit=1'}, format='json'
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {'error': 'The search could not be run.'})
+
 
 class CoerceGroupedByAnnotationTests(TestCase):
     """coerce_to_list_of_dicts must not re-expand a values() queryset grouped by

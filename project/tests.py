@@ -4,6 +4,8 @@ Tests for the project app.
 This module contains unit tests for profiles, authentication, and default permissions.
 """
 import json
+import os
+import unittest
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -110,6 +112,16 @@ class RundevSuperuserTests(TestCase):
                 f'USERNAME={DEV_SUPERUSER_USERNAME}\n'
                 'PASSWORD=random-password\n',
             )
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX file modes only')
+    def test_write_superuser_credentials_is_owner_only(self):
+        command = RundevCommand()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            path.write_text('old', encoding='utf-8')
+            path.chmod(0o644)
+            command._write_superuser_credentials(path, 'random-password', 8443)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     @patch('project.management.commands.rundev.subprocess.Popen')
     def test_start_assigns_child_to_process_job(self, popen):

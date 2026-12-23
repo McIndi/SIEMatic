@@ -7,6 +7,7 @@ from django.urls import reverse
 
 from dashboarding.forms import DashboardParamsForm
 from dashboarding.models import Dashboard, Panel
+from search2.engine.core import PipelineArgumentError
 
 
 class DashboardChartLabelTests(TestCase):
@@ -48,6 +49,23 @@ class PanelPreviewAuthTests(TestCase):
         self.assertEqual(response.status_code, 200)
         run_pipeline.assert_called_once()
         self.assertEqual(run_pipeline.call_args.kwargs["environ"]["limit"], 7)
+
+    def test_panel_preview_hides_unexpected_error_text(self):
+        user = get_user_model().objects.create_user(username="error-preview-user")
+        self.client.force_login(user)
+
+        with patch(
+            "dashboarding.views.run_pipeline",
+            side_effect=RuntimeError("secret internal detail /srv/app/x.py"),
+        ):
+            response = self.client.post(
+                reverse("dashboarding:panel_preview"),
+                {"search": "search index=default"},
+            )
+
+        body = response.content.decode()
+        self.assertIn("The search could not be run.", body)
+        self.assertNotIn("secret internal detail", body)
 
     def test_panel_preview_leaves_builtin_time_placeholder_to_pipeline(self):
         user = get_user_model().objects.create_user(username="time-preview-user")
@@ -248,7 +266,16 @@ class DashboardDataEndpointTests(TestCase):
             response = self.client.post(self.url)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()['panels'][0]['error'], 'bad pipeline')
+        error = response.json()['panels'][0]['error']
+        self.assertEqual(error, 'The search could not be run.')
+        self.assertNotIn('bad pipeline', error)
+
+    def test_a_pipeline_usage_error_is_shown_to_the_user(self):
+        with patch('dashboarding.views.run_pipeline') as run_pipeline:
+            run_pipeline.side_effect = PipelineArgumentError('usage: groupby')
+            response = self.client.post(self.url)
+
+        self.assertEqual(response.json()['panels'][0]['error'], 'usage: groupby')
 
     def test_it_persists_the_refresh_interval(self):
         with patch('dashboarding.views.run_pipeline') as run_pipeline:

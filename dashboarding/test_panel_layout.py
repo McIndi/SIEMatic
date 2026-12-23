@@ -26,7 +26,7 @@ class PanelLayoutTests(TestCase):
         self.assertEqual([item['row_start'] for item in items], [True, True, False])
         self.assertIsNone(items[0]['data'])
         self.assertEqual(items[1]['data'], [{'value': 1}])
-        self.assertEqual(items[2]['error'], 'bad')
+        self.assertEqual(items[2]['error'], 'The search could not be run.')
 
     def test_all_sibling_counts_have_expected_widths(self):
         for count, span in enumerate([12, 6, 4, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1], start=1):
