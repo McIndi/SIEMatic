@@ -2,6 +2,12 @@
 # Build the release SBOM files into sbom/dist/. Run from the repository root:
 #
 #     bash tools/build_sbom.sh
+#     bash tools/build_sbom.sh --generate-only
+#
+# --generate-only writes the files and skips the licence and notices checks.
+# Use it when you change a dependency, before the notices are regenerated
+# (the notices are stale then, so the full run would stop). Run the full
+# script afterwards. Never use it for a release.
 #
 # Needs Python 3.13 or newer. Makes two throwaway virtual environments in a
 # temp folder: one with only requirements.txt (the shipped packages) and one
@@ -42,6 +48,12 @@ with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
     for f in sorted(src.iterdir()):
         z.write(f, f"licenses/{f.name}")
 PY
+
+if [ "${1:-}" = "--generate-only" ]; then
+  ls -l "$out"
+  echo "generate-only: licence and notices checks skipped"
+  exit 0
+fi
 
 # Fail if the notices do not match the SBOMs, or a licence is not accepted.
 "$(py "$work/runtime")" "$root/tools/check_licenses.py"

@@ -19,6 +19,10 @@ pinned version, as the policy asks.
 
     bash tools/build_sbom.sh
 
+The script builds, then runs the licence check and the notices check, and
+exits non-zero if either fails. The files are already written by then.
+For a dependency change use `--generate-only` (see the last section).
+
 The script writes `sbom/dist/` with the two SBOMs, `LICENSE`,
 `THIRD_PARTY_NOTICES.md` and `siematic-licences.zip` (the texts in `sbom/licenses`). The tool versions are pinned in
 `tools/requirements-sbom.txt`. The `release` workflow runs the same script on
@@ -46,14 +50,16 @@ a missing licence, or an LGPL, MPL-2.0 or native-bundling package that has no
 
 1. Update `requirements.txt` (or `tools/vendor_manifest.json` and `sbom/vendored.cdx.json`).
 2. Run the check. Add a `REVIEWED_PACKAGES` entry, with the reason, if it asks.
-3. Build the Python SBOM on each platform that `requirements.txt` names:
-   run `bash tools/build_sbom.sh` on Linux (the `sbom` CI job uploads the
-   result as the `sbom` artifact) and on Windows. Copy each
-   `siematic-python.cdx.json` to a different name, then regenerate the notices
-   with both:
+3. Build the Python SBOM on each platform that `requirements.txt` names,
+   with the generation-only mode, which skips the notices check that is
+   stale at this point:
+   `bash tools/build_sbom.sh --generate-only` on Linux and on Windows. Copy
+   each `sbom/dist/siematic-python.cdx.json` to a different name
+   (`linux.cdx.json`, `windows.cdx.json`).
+4. Regenerate the notices from both:
    `python tools/notices.py --write linux.cdx.json windows.cdx.json`.
-   Regeneration stops with an error if a pinned package is in none of the
-   SBOMs, for example `pywin32` without the Windows one.
-4. Check on each platform with its own SBOM:
-   `python tools/notices.py --check sbom/dist/siematic-python.cdx.json`
-   (one SBOM per run).
+   It stops with an error if a pinned package is in none of the SBOMs, for
+   example `pywin32` without the Windows one.
+5. Run the full `bash tools/build_sbom.sh` on each platform. It now passes
+   the licence and notices checks, as CI does. Do not use `--generate-only`
+   for a release.
