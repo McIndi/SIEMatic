@@ -365,7 +365,16 @@ class Command(BaseCommand):
             try:
                 self._replace_credentials_file(temp_path, path)
             except CommandError:
-                self._restore_superuser_password(old_hash)
+                try:
+                    self._restore_superuser_password(old_hash)
+                except Exception as restore_exc:
+                    # Keep the replace error as the one that is raised.
+                    logger.error(
+                        'Could not restore the previous development superuser '
+                        'password: exception=%s. The database and the '
+                        'credentials file may disagree.',
+                        type(restore_exc).__name__,
+                    )
                 raise
         finally:
             self._remove_temp_file(temp_path)
@@ -422,7 +431,7 @@ class Command(BaseCommand):
                 with os.fdopen(fd, 'w', encoding='utf-8') as handle:
                     handle.write(contents)
             except BaseException:
-                temp_path.unlink(missing_ok=True)
+                self._remove_temp_file(temp_path)
                 raise
         except OSError as exc:
             raise CommandError(

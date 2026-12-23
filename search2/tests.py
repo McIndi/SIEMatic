@@ -12,6 +12,7 @@ from django.urls import reverse
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.test import APIClient
 
+from events.models import Event
 from search2.api import Search2RunView
 from search2.commands.run_saved_search import RunSavedSearchCommand
 from search2.engine.core import PipelineArgumentError, run_pipeline
@@ -338,10 +339,11 @@ class PipelineArgumentErrorTests(TestCase):
         self.assertNotIn('hunter2', text)
 
     def test_no_log_record_at_info_or_above_contains_query_text(self):
-        user = get_user_model().objects.create_user(username='markeruser', password='testpass')
+        user = get_user_model().objects.create_superuser(username='markeruser', password='testpass')
         client = APIClient()
         client.force_authenticate(user=user)
         marker = 'MARKER-hunter2-xyz'
+        Event.objects.create(host='h1', data='row one')
         records = []
 
         class Collect(logging.Handler):
@@ -357,18 +359,23 @@ class PipelineArgumentErrorTests(TestCase):
             for query in (
                 f'search --model=nosuchapp.Thing --filter=x={marker}',
                 f'search --not-a-flag={marker}',
-                f'search --model=auth.User | groupby --by={marker}',
-                f"search --model=auth.User | join --model=auth.User --on='[\"{marker}\"]'",
+                f'search --model=events.Event | groupby --by={marker}',
+                f"search --model=events.Event | join --model=events.Event --on='[\"{marker}\"]'",
+                f"search --model=events.Event | join --model=events.Event --on='[\"host\"]' --filter='host={marker}'",
                 f'run_saved_search {marker}-name',
-                f'search --model=auth.User | run_saved_search {marker}-name',
+                f'search --model=events.Event | run_saved_search {marker}-name',
             ):
                 response = client.post(reverse('search2_run_api'), {'query': query}, format='json')
-                self.assertEqual(response.status_code, 400)
                 self.assertNotIn(marker, response.content.decode())
         finally:
             root.removeHandler(handler)
             root.setLevel(old_level)
         self.assertTrue(records)
+        # The join command must have run and logged, or this test proves nothing.
+        self.assertTrue(
+            [r for r in records if r.name == 'search2.commands.join'],
+            'join did not reach its logging',
+        )
         for record in records:
             text = record.getMessage()
             if record.exc_info:

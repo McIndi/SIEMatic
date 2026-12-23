@@ -203,6 +203,41 @@ class RundevSuperuserTests(TestCase):
             self.assertIn('PermissionError', ''.join(logs.output))
             self.assertNotIn('locked-secret', ''.join(logs.output))
 
+    @staticmethod
+    def _failing_fdopen(fd, *args, **kwargs):
+        os.close(fd)
+        raise OSError('write failed')
+
+    def test_staging_write_error_is_raised_when_cleanup_also_fails(self):
+        command = RundevCommand()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            with patch('os.fdopen', side_effect=self._failing_fdopen), \
+                    patch('pathlib.Path.unlink', side_effect=PermissionError('locked-secret')), \
+                    self.assertLogs('project.management.commands.rundev', level='WARNING') as logs:
+                with self.assertRaises(CommandError) as raised:
+                    command._stage_superuser_credentials(path, 'new-password', 8443)
+        self.assertIn('write failed', str(raised.exception))
+        self.assertIn('PermissionError', ''.join(logs.output))
+        self.assertNotIn('locked-secret', ''.join(logs.output))
+
+    def test_replace_error_is_raised_when_password_restore_also_fails(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            with patch('os.replace', side_effect=OSError('disk full')), \
+                    patch.object(command, '_restore_superuser_password',
+                                 side_effect=RuntimeError('restore-secret')), \
+                    self.assertLogs('project.management.commands.rundev', level='ERROR') as logs:
+                with self.assertRaises(CommandError) as raised:
+                    command._rotate_superuser_credentials(path, 'new-password', 8443)
+        self.assertIn('disk full', str(raised.exception))
+        output = ''.join(logs.output)
+        self.assertIn('RuntimeError', output)
+        self.assertIn('may disagree', output)
+        self.assertNotIn('restore-secret', output)
+
     def test_rotate_sets_new_password_after_write(self):
         command = RundevCommand()
         command._configure_superuser('old-password')
