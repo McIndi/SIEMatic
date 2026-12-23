@@ -11,7 +11,7 @@ from django.views.decorators.csrf import csrf_exempt
 from .utils import format_kwargs_spec
 from .forms import DashboardForm, PanelFormSet, DashboardParamsForm
 from .models import Dashboard, Panel
-from search2.engine.core import PIPELINE_BUILTIN_FIELDS, PipelineArgumentError, run_pipeline
+from search2.engine.core import PIPELINE_BUILTIN_FIELDS, run_pipeline
 from search2.utils import coerce_to_list_of_dicts
 import logging
 import json
@@ -152,8 +152,6 @@ def build_panel_data(dashboard, params, request):
                 environ=params,
             )
             entry['data'] = coerce_to_list_of_dicts(result)
-        except PipelineArgumentError as e:
-            entry['error'] = str(e)
         except Exception:
             logger.exception("Error running search for panel %s", panel.pk)
             entry['error'] = GENERIC_SEARCH_ERROR
@@ -340,8 +338,6 @@ def panel_preview(request):
             'by_field': by_field,
             'chart_type': chart_type,
         })
-    except PipelineArgumentError as e:
-        return JsonResponse({'error': f'Error running search: {e}'})
     except Exception:
         logger.exception("Error in panel_preview")
         return JsonResponse({'error': f'Error running search: {GENERIC_SEARCH_ERROR}'})
