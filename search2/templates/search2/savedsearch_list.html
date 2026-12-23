@@ -58,8 +58,12 @@
             <td><code>{{ search.query }}</code></td>
             <td>{{ search.created_at|date:"Y-m-d H:i" }}</td>
             <td>
+              {% if search.owner_id == request.user.pk %}
               <a href="{% url 'savedsearch_update' search.pk %}" class="btn btn-sm btn-primary me-2">Edit</a>
               <a href="{% url 'savedsearch_delete' search.pk %}" class="btn btn-sm btn-danger">Delete</a>
+              {% else %}
+              <a href="{% url 'savedsearch_update' search.pk %}" class="btn btn-sm btn-secondary">View</a>
+              {% endif %}
             </td>
           </tr>
         {% empty %}

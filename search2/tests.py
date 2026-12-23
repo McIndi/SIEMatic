@@ -90,6 +90,107 @@ class SavedSearchCRUDTests(TestCase):
         run_pipeline.assert_called_once()
 
 
+class SavedSearchReadOnlyAccessTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username='ro_owner', password='testpass')
+        self.viewer = User.objects.create_user(username='ro_viewer', password='testpass')
+        self.stranger = User.objects.create_user(username='ro_stranger', password='testpass')
+        self.shared = SavedSearch.objects.create(owner=self.owner, name='Shared', query='search shared')
+        self.shared.shared_with.add(self.viewer)
+        self.public = SavedSearch.objects.create(owner=self.owner, name='Public', query='search public', is_public=True)
+        self.private = SavedSearch.objects.create(owner=self.owner, name='Private', query='search private')
+
+    def login(self, username):
+        self.client.login(username=username, password='testpass')
+
+    def test_owner_can_still_edit_and_delete(self):
+        self.login('ro_owner')
+        url = reverse('savedsearch_update', args=[self.shared.pk])
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context['form'].fields['name'].disabled)
+        self.assertContains(response, '>Save</button>')
+        response = self.client.post(url, {'name': 'Renamed', 'query': 'search renamed'})
+        self.assertEqual(response.status_code, 302)
+        self.shared.refresh_from_db()
+        self.assertEqual(self.shared.name, 'Renamed')
+        response = self.client.post(reverse('savedsearch_delete', args=[self.shared.pk]))
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(SavedSearch.objects.filter(pk=self.shared.pk).exists())
+
+    def test_shared_and_public_non_owner_get_read_only_form(self):
+        self.login('ro_viewer')
+        for search in (self.shared, self.public):
+            response = self.client.get(reverse('savedsearch_update', args=[search.pk]))
+            self.assertEqual(response.status_code, 200)
+            form = response.context['form']
+            self.assertEqual(form.initial['name'], search.name)
+            self.assertEqual(form.initial['query'], search.query)
+            self.assertTrue(all(f.disabled for f in form.fields.values()))
+            self.assertNotContains(response, 'name="preview"')
+            self.assertNotContains(response, '>Save</button>')
+
+    def test_non_owner_cannot_update_or_delete(self):
+        self.login('ro_viewer')
+        for search in (self.shared, self.public):
+            response = self.client.post(
+                reverse('savedsearch_update', args=[search.pk]),
+                {'name': 'Hacked', 'query': 'search hacked'},
+            )
+            self.assertEqual(response.status_code, 200)
+            response = self.client.post(reverse('savedsearch_delete', args=[search.pk]))
+            self.assertEqual(response.status_code, 404)
+            search.refresh_from_db()
+            self.assertNotEqual(search.name, 'Hacked')
+            self.assertNotEqual(search.query, 'search hacked')
+
+    def test_read_only_response_hides_sharing_and_other_users(self):
+        self.login('ro_viewer')
+        for search in (self.shared, self.public):
+            response = self.client.get(reverse('savedsearch_update', args=[search.pk]))
+            self.assertNotIn('shared_with', response.context['form'].fields)
+            self.assertNotContains(response, 'shared_with')
+            for user in (self.owner, self.stranger):
+                self.assertNotContains(response, user.username)
+                self.assertNotContains(response, 'value="%d"' % user.pk)
+
+    def test_non_owner_preview_post_does_not_run_pipeline(self):
+        self.login('ro_viewer')
+        with patch('search2.engine.core.run_pipeline') as run:
+            response = self.client.post(
+                reverse('savedsearch_update', args=[self.shared.pk]),
+                {'name': 'Shared', 'query': 'search shared', 'preview': '1'},
+            )
+        self.assertEqual(response.status_code, 200)
+        run.assert_not_called()
+
+    def test_rejected_non_owner_post_leaves_every_field_unchanged(self):
+        self.login('ro_viewer')
+        for search in (self.shared, self.public):
+            before = (
+                search.name, search.query, search.is_public,
+                set(search.shared_with.values_list('pk', flat=True)),
+            )
+            self.client.post(reverse('savedsearch_update', args=[search.pk]), {
+                'name': 'Hacked', 'query': 'search hacked', 'is_public': 'on',
+                'shared_with': [self.viewer.pk, self.stranger.pk],
+            })
+            self.client.post(reverse('savedsearch_delete', args=[search.pk]))
+            search.refresh_from_db()
+            after = (
+                search.name, search.query, search.is_public,
+                set(search.shared_with.values_list('pk', flat=True)),
+            )
+            self.assertEqual(before, after)
+
+    def test_user_without_access_gets_404(self):
+        self.login('ro_stranger')
+        self.assertEqual(self.client.get(reverse('savedsearch_update', args=[self.shared.pk])).status_code, 404)
+        self.assertEqual(self.client.post(reverse('savedsearch_update', args=[self.private.pk]), {'name': 'x', 'query': 'y'}).status_code, 404)
+        self.assertEqual(self.client.post(reverse('savedsearch_delete', args=[self.private.pk])).status_code, 404)
+        self.assertTrue(SavedSearch.objects.filter(pk=self.private.pk).exists())
+
+
 class SavedSearchVisibilityTests(TestCase):
     def setUp(self):
         self.owner = User.objects.create_user(username='owner', password='testpass')
