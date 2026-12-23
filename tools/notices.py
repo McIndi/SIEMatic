@@ -88,7 +88,15 @@ and ship with each release next to this file.
   string. The only compiler strings in the wheel are in
   `libscipy_openblas64_` (GCC 14.2.1 and 8.5.0); they do not show which GCC
   built libquadmath. Generic source tree, not a version: https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libquadmath
-  * OPEN: numpy libquadmath: the exact GCC version it was built from, and the source URL for that version (Grant or counsel).
+  Checked for numpy 2.5.2 by listing each wheel: the Linux wheel above holds
+  `numpy.libs/` with `libgfortran-83c28eba-468e71e5.so.5.0.0`,
+  `libquadmath-2284e583-a9307bba.so.0.0.0` and `libscipy_openblas64_-61654e39.so`;
+  the Windows wheel's `numpy.libs` holds `libscipy_openblas64_` and
+  `msvcp140` (no libquadmath); the macOS arm64 wheel
+  (`numpy-2.5.2-cp314-cp314-macosx_14_0_arm64.whl`) has no `*.libs` or
+  `.dylibs` folder. So the LGPL library is in the Linux wheel only, which is
+  the container image platform.
+  * OPEN: numpy libgfortran and libquadmath: the exact GCC version they were built from, and the source URL for that version (Grant or counsel).
   * OPEN: numpy libquadmath: how source is delivered (LGPL offer or link) for release builds (Grant or counsel).
   * OPEN: numpy libquadmath: replacement or relinking terms for users of a closed build (Grant or counsel).
 * `msvcp140` (Windows): Microsoft Visual C++ Redistributable, Microsoft Software License Terms.
@@ -129,7 +137,11 @@ and ship with each release next to this file.
 
 ### cryptography
 
-* OpenSSL, linked statically: Apache-2.0.
+* OpenSSL 4.0.2, linked statically: Apache-2.0. Version read with
+  `cryptography.hazmat.backends.openssl.backend.openssl_version_text()` on
+  cryptography 50.0.1 (Windows wheel: "OpenSSL 4.0.2 25 Aug 2026"); the Linux
+  wheel's `_rust.abi3.so` carries the same string. Licence text copied from
+  the `openssl-4.0.2` tag: `licenses/openssl-4.0.2-apache-2.0.txt`.
 * Compiled Rust crates, listed with their licences in the `sboms` folder of
   the installed package.
 
