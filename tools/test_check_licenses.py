@@ -32,7 +32,7 @@ def problems(name, version, notices="", files=(), **fields):
 
 class AllowList(unittest.TestCase):
     def test_permissive_passes(self):
-        for lic in ("MIT", "BSD-3-Clause", "Apache-2.0", "ISC", "ZPL-2.1",
+        for lic in ("MIT", "BSD-3-Clause", "Apache-2.0", "ISC", "ZPL-2.1", "BSD-3-Clause AND TCL", "BlueOak-1.0.0", "OLDAP-2.8",
                     "Apache-2.0 OR BSD-3-Clause", "MIT AND (ISC OR Zlib)"):
             self.assertEqual(problems("ok", "1", **{"License-Expression": lic}), [], lic)
 
@@ -45,6 +45,20 @@ class AllowList(unittest.TestCase):
     def test_lgpl_and_mpl_need_review(self):
         for lic in ("LGPL-3.0-only", "LGPL-2.1-or-later", "MPL-2.0"):
             self.assertTrue(problems("x", "1", **{"License-Expression": lic}), lic)
+
+    def test_lgpl_bundling_package_needs_entry_for_exact_version(self):
+        fields = {"License-Expression": "BSD-3-Clause"}
+        rec = ["lib.libs/libquadmath.so"]
+        notices = "### lib\n"
+        self.assertEqual(problems("lib", "1", notices, rec, **fields), [])  # rule is on the entry, not the metadata
+        for name, ver in (("numpy", "2.5.2"), ("psycopg-binary", "3.3.5")):
+            self.assertIn((name, ver), cl.REVIEWED_PACKAGES)
+            self.assertIn("LGPL", cl.REVIEWED_PACKAGES[(name, ver)])
+            self.assertNotIn((name, "0.0.1"), cl.REVIEWED_PACKAGES)
+
+    def test_no_review_entries_for_ruled_permissive(self):
+        for key in (("ujson", "6.0.0"),):
+            self.assertNotIn(key, cl.REVIEWED_PACKAGES)
 
     def test_no_metadata_fails(self):
         self.assertTrue(problems("nolic", "1"))

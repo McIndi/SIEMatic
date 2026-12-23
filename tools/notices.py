@@ -69,41 +69,55 @@ by `python tools/notices.py --check`. Do not edit the tables by hand: run
 
 These wheels carry other projects' libraries. `tools/check_licenses.py` fails
 if a wheel with a `*.libs` or `*.dylibs` folder has no section here. Library
-names and versions can differ per platform; the lists cover the Linux wheel
-(the container image) and the Windows wheel.
+names and versions differ per platform; the lists cover the Linux wheel (the
+container image) and the Windows wheel. Licence texts are in `sbom/licenses`
+and ship with each release next to this file.
 
 ### numpy
 
 * `libscipy_openblas64_` (OpenBLAS and LAPACK): BSD-3-Clause and BSD-3-Clause-Open-MPI.
-* `libgfortran` (Linux): GPL-3.0-or-later WITH GCC-exception-3.1.
-* `libquadmath` (Linux): LGPL-2.1-or-later.
-* `msvcp140` (Windows): Microsoft Visual C++ runtime, redistributable.
-
-Full texts are in the numpy `LICENSE.txt` inside the installed package.
-`libgfortran` and `libquadmath` are not on the allow list; see the
-reviewed-packages entry for `numpy`.
+* `libgfortran` (Linux): GPL-3.0-or-later WITH GCC Runtime Library Exception 3.1.
+  Allowed for closed builds because of the exception. Texts:
+  `licenses/gpl-3.0.txt` and `licenses/gcc-runtime-exception-3.1.txt`.
+* `libquadmath` (Linux): LGPL-2.1-or-later. A separate shared library in
+  `numpy.libs`, unmodified and replaceable. Text: `licenses/lgpl-2.1.txt`.
+  Source: https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libquadmath (the GCC
+  release that built the wheel is named in the numpy source distribution).
+* `msvcp140` (Windows): Microsoft Visual C++ Redistributable, Microsoft Software License Terms.
+  Shipped only as the unmodified file inside the wheel, never alone.
 
 ### pandas
 
-* `msvcp140` (Windows): Microsoft Visual C++ runtime, redistributable.
+* `msvcp140` (Windows): Microsoft Visual C++ Redistributable, Microsoft Software License Terms.
+  Shipped only as the unmodified file inside the wheel, never alone.
 
 ### psycopg-binary
 
 * `libpq`: PostgreSQL licence.
 * `libssl`, `libcrypto` (OpenSSL 3): Apache-2.0.
-* `libldap`, `liblber` (Linux): OpenLDAP Public License.
-* `libgssapi_krb5`, `libkrb5`, `libk5crypto`, `libkrb5support`, `libcom_err` (Linux): MIT.
+* `libldap`, `liblber` (Linux): OLDAP-2.8 (OpenLDAP Public License 2.8, permissive).
+* `libgssapi_krb5`, `libkrb5`, `libk5crypto`, `libkrb5support`, `libcom_err` (Linux): MIT (Kerberos).
 * `libsasl2` (Linux): BSD-3-Clause-style (Cyrus SASL).
 * `libpcre` (Linux): BSD-3-Clause.
 * `libselinux` (Linux): public domain.
-* `libcrypt` (Linux, libxcrypt) and `libkeyutils` (Linux): LGPL-2.1-or-later.
-  Separate shared files in `psycopg_binary.libs`, so a user can replace them.
+* `libcrypt` (Linux, libxcrypt): LGPL-2.1-or-later. Separate shared file,
+  unmodified, replaceable. Text: `licenses/lgpl-2.1.txt`. Source:
+  https://github.com/besser82/libxcrypt
+* `libkeyutils` (Linux): LGPL-2.1-or-later. Separate shared file, unmodified,
+  replaceable. Text: `licenses/lgpl-2.1.txt`. Source:
+  https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git
+* `psycopg` and `psycopg-binary` themselves: LGPL-3.0-only. Text: `licenses/lgpl-3.0.txt`.
 
 ### cryptography
 
 * OpenSSL, linked statically: Apache-2.0.
 * Compiled Rust crates, listed with their licences in the `sboms` folder of
   the installed package.
+
+## Other licence texts
+
+* `ujson` (BSD-3-Clause AND TCL): the TCL text is in `licenses/tcl.txt`.
+* `sax` (BlueOak-1.0.0, inside the pdfmake bundle): `licenses/blueoak-1.0.0.txt`.
 """
 
 

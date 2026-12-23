@@ -32,6 +32,7 @@ python -m venv "$work/tools"
   --output-file "$out/siematic-python.cdx.json"
 cp "$root/sbom/vendored.cdx.json" "$out/vendored.cdx.json"
 cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$out/"
+rm -rf "$out/licenses" && cp -r "$root/sbom/licenses" "$out/licenses"
 
 # Fail if the notices do not match the SBOMs, or a licence is not accepted.
 "$(py "$work/runtime")" "$root/tools/check_licenses.py"

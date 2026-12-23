@@ -378,7 +378,7 @@
         },
         {
           "name": "siematic:note",
-          "value": "Webpack bundle of pdfmake and its npm dependencies (pdfkit fork, fontkit fork, linebreak, iconv-lite, xmldoc and others). Its npm dependency tree is MIT, ISC and BlueOak-1.0.0 (sax). The bundle itself declares MIT. vfs_fonts.js embeds Roboto fonts (Apache-2.0)."
+          "value": "Webpack bundle of pdfmake and its npm dependencies (pdfkit fork, fontkit fork, linebreak, iconv-lite, xmldoc and others). Its npm dependency tree is MIT, ISC and BlueOak-1.0.0 (sax, listed as its own component). The bundle itself declares MIT. vfs_fonts.js embeds Roboto fonts (Apache-2.0)."
         }
       ],
       "components": [
@@ -427,6 +427,21 @@
         }
       ],
       "description": "Roboto Regular, Italic, Medium and MediumItalic, base64 inside static/vendor/pdfmake/vfs_fonts.js, unmodified."
+    },
+    {
+      "type": "library",
+      "bom-ref": "npm:sax@1.8.1",
+      "name": "sax",
+      "version": "1.8.1",
+      "purl": "pkg:npm/sax@1.8.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BlueOak-1.0.0"
+          }
+        }
+      ],
+      "description": "Dependency of pdfmake (through xmldoc), inside static/vendor/pdfmake/pdfmake.min.js."
     }
   ]
 }

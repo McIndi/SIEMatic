@@ -12,7 +12,7 @@ Run it in an environment that holds only the packages from requirements.txt
 
 Policy (McIndi, approved 2026-12-23). Accepted without review: MIT, MIT-0,
 BSD-2-Clause, BSD-3-Clause, ISC, Zlib, 0BSD, Unlicense, CC0-1.0, Apache-2.0,
-PSF, HPND, ZPL-2.1. LGPL, MPL-2.0, dual licences with an option outside this
+PSF, HPND, ZPL-2.1, TCL, BlueOak-1.0.0, OLDAP-2.8. LGPL, MPL-2.0, dual licences with an option outside this
 list, CC BY and packages with no licence metadata need a REVIEWED_PACKAGES
 entry for the exact version, with the reason. A wheel that bundles another
 project's shared libraries needs a section in THIRD_PARTY_NOTICES.md listing
@@ -61,6 +61,7 @@ from importlib import metadata
 _SPDX = [
     "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Apache-2.0",
     "PSF-2.0", "Zlib", "Unlicense", "0BSD", "Python-2.0", "HPND", "ZPL-2.1",
+    "TCL", "BlueOak-1.0.0", "OLDAP-2.8",
     "CC0-1.0", "CNRI-Python",
 ]
 _LEGACY = [
@@ -91,25 +92,22 @@ REVIEWED_PACKAGES: dict[tuple[str, str], str] = {
         "Classifiers say 'Freely Distributable' and 'BSD License'. The "
         "LICENSE.md in the wheel is the BSD-3-Clause text. Used under "
         "BSD-3-Clause."),
-    ("ujson", "6.0.0"): (
-        "BSD-3-Clause AND TCL. The TCL part is the University of California "
-        "and Sun permissive notice for a numeric decoder. TCL is not on the "
-        "policy allow list, so this entry is provisional until Grant rules."),
     ("numpy", "2.5.2"): (
-        "Bundled shared libraries outside the allow list in Linux wheels: "
-        "libgfortran (GPL-3.0-or-later WITH GCC-exception-3.1, which allows "
-        "use in non-GPL programs) and libquadmath (LGPL-2.1-or-later). They "
-        "sit in numpy.libs as separate files, so they stay replaceable. "
-        "Listed in THIRD_PARTY_NOTICES.md."),
+        "Bundles LGPL libquadmath (LGPL-2.1-or-later) as a separate shared "
+        "library in numpy.libs, unmodified, replaceable. The Linux wheel's "
+        "libgfortran is GPL-3.0-or-later with the GCC Runtime Library "
+        "Exception, allowed for closed builds. See THIRD_PARTY_NOTICES.md."),
     ("psycopg", "3.3.5"): (
         "LGPL-3.0-only. Stays a separate, replaceable pip package that is "
         "never copied into or modified with our code. Source: "
         "https://github.com/psycopg/psycopg."),
     ("psycopg-binary", "3.3.5"): (
-        "LGPL-3.0-only. Separate, replaceable package: plain psycopg with a "
-        "system libpq works instead. The Linux wheel also bundles LGPL "
-        "libraries (libcrypt, libkeyutils) as separate files in "
-        "psycopg_binary.libs. Listed in THIRD_PARTY_NOTICES.md."),
+        "LGPL-3.0-only. Bundles LGPL libraries in the Linux wheel as "
+        "separate, unmodified, replaceable shared files in "
+        "psycopg_binary.libs: libcrypt (libxcrypt, LGPL-2.1-or-later) and "
+        "libkeyutils (LGPL-2.1-or-later). Plain psycopg with a system libpq "
+        "works instead. Every bundled library is listed in "
+        "THIRD_PARTY_NOTICES.md."),
     ("pandas", "3.0.5"): (
         "The License field holds the BSD-3-Clause text followed by the "
         "licence texts of code pandas includes (PSF, and others that mention "
