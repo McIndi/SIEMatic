@@ -67,7 +67,7 @@ service-identity==26.1.0
 setuptools==84.1.0
 shellingham==1.5.4
 six==1.17.0
-sqlparse==0.6.0
+sqlparse==0.6.1
 tempora==5.12.0
 Twisted==26.10.0
 txaio==26.6.1
