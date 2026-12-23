@@ -159,3 +159,51 @@ jobs:
 
       - name: Audit docs dependencies
         run: pip-audit -r requirements-docs.txt
+
+  licence-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      # No pip in the environment, so it holds only the shipped packages.
+      - name: Install shipped dependencies
+        run: |
+          python -m venv --without-pip "$RUNNER_TEMP/runtime"
+          python -m pip --python "$RUNNER_TEMP/runtime/bin/python" install -r requirements.txt
+
+      - name: Test the licence check
+        run: python -m unittest discover -s tools -p "test_check_licenses.py"
+
+      - name: Fail on a blocked or unreviewed licence
+        run: "$RUNNER_TEMP/runtime/bin/python" tools/check_licenses.py
+
+      - name: Check the third-party notices
+        run: python tools/notices.py --check
+
+  sbom:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Build the SBOM
+        run: bash tools/build_sbom.sh
+
+      - name: Upload the SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom/dist/

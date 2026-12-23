@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Build the release SBOM files into sbom/dist/. Run from the repository root:
+#
+#     bash tools/build_sbom.sh
+#
+# Needs Python 3.13 or newer. Makes two throwaway virtual environments in a
+# temp folder: one with only requirements.txt (the shipped packages) and one
+# with the pinned SBOM tools. Nothing is installed into your own environment.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+out="$root/sbom/dist"
+mkdir -p "$out"
+
+bin() { if [ -d "$1/bin" ]; then echo "$1/bin"; else echo "$1/Scripts"; fi; }
+# Windows (Git Bash) needs the .exe suffix for the Python path given to pip.
+py() { if [ -e "$(bin "$1")/python.exe" ]; then echo "$(bin "$1")/python.exe"; else echo "$(bin "$1")/python"; fi; }
+
+# Runtime environment, without pip so it holds only shipped packages.
+python -m venv --without-pip "$work/runtime"
+python -m pip --python "$(py "$work/runtime")" install -q -r "$root/requirements.txt"
+
+# Pinned SBOM tools in their own environment.
+python -m venv "$work/tools"
+"$(py "$work/tools")" -m pip install -q -r "$root/tools/requirements-sbom.txt"
+
+"$(bin "$work/tools")/cyclonedx-py" environment "$work/runtime" \
+  --spec-version 1.6 --output-format JSON --mc-type application \
+  --output-reproducible --validate \
+  --output-file "$out/siematic-python.cdx.json"
+cp "$root/sbom/vendored.cdx.json" "$out/vendored.cdx.json"
+cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$out/"
+
+# Fail if the notices do not match the SBOMs, or a licence is not accepted.
+"$(py "$work/runtime")" "$root/tools/check_licenses.py"
+python "$root/tools/notices.py" --check "$out/siematic-python.cdx.json"
+ls -l "$out"
