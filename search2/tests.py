@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -335,6 +336,41 @@ class PipelineArgumentErrorTests(TestCase):
         self.assertIn(f'user_id={user.pk}', text)
         self.assertNotIn('secret-token-in-args', text)
         self.assertNotIn('hunter2', text)
+
+    def test_no_log_record_at_info_or_above_contains_query_text(self):
+        user = get_user_model().objects.create_user(username='markeruser', password='testpass')
+        client = APIClient()
+        client.force_authenticate(user=user)
+        marker = 'MARKER-hunter2-xyz'
+        records = []
+
+        class Collect(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        handler = Collect(level=logging.INFO)
+        root = logging.getLogger()
+        old_level = root.level
+        root.addHandler(handler)
+        root.setLevel(logging.INFO)
+        try:
+            for query in (
+                f'search --model=nosuchapp.Thing --filter=x={marker}',
+                f'search --not-a-flag={marker}',
+                f'search --model=auth.User | groupby --by={marker}',
+            ):
+                response = client.post(reverse('search2_run_api'), {'query': query}, format='json')
+                self.assertEqual(response.status_code, 400)
+                self.assertNotIn(marker, response.content.decode())
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(old_level)
+        self.assertTrue(records)
+        for record in records:
+            text = record.getMessage()
+            if record.exc_info:
+                text += repr(record.exc_info[1])
+            self.assertNotIn(marker, text, record.name)
 
     def test_api_hides_unexpected_error_text(self):
         user = get_user_model().objects.create_user(username='hiddenerroruser', password='testpass')

@@ -16,6 +16,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.management import call_command
+from django.db import transaction
 from django.core.management.base import BaseCommand, CommandError
 
 from project.signals import AGENT_GROUP_NAME
@@ -345,30 +346,55 @@ class Command(BaseCommand):
         ])
 
     def _rotate_superuser_credentials(self, path, password, web_port):
-        # Write the file first. If the write fails, the old password still
-        # works and no unusable credential is left behind.
-        self._write_superuser_credentials(path, password, web_port)
-        self._configure_superuser(password)
+        """Change the dev superuser password and the credentials file together.
+
+        Order: write the new file to a temp file, save the password in the
+        database inside a transaction, then replace the real file. If the
+        database save fails, the temp file is removed and nothing changes. If
+        the replace fails, the transaction rolls back, so the old password
+        still matches the old file.
+        """
+        temp_path = self._stage_superuser_credentials(path, password, web_port)
+        try:
+            with transaction.atomic():
+                self._configure_superuser(password)
+                self._replace_credentials_file(temp_path, path)
+        finally:
+            temp_path.unlink(missing_ok=True)
 
     def _write_superuser_credentials(self, path, password, web_port):
+        temp_path = self._stage_superuser_credentials(path, password, web_port)
+        try:
+            self._replace_credentials_file(temp_path, path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    def _replace_credentials_file(self, temp_path, path):
+        try:
+            os.replace(temp_path, path)
+        except OSError as exc:
+            raise CommandError(
+                'Could not write development superuser credentials to '
+                f'{path}: {exc}'
+            ) from exc
+
+    def _stage_superuser_credentials(self, path, password, web_port):
         contents = (
             f'URL=https://localhost:{web_port}/admin/\n'
             f'USERNAME={DEV_SUPERUSER_USERNAME}\n'
             f'PASSWORD={password}\n'
         )
-        # The file is created exclusively with mode 0600 in the target folder,
-        # then moved into place with os.replace, so it is never readable by
-        # others and a failed write leaves any old file untouched.
-        # On Windows, POSIX modes do not apply: access comes from the folder
-        # permissions (the project folder under the user profile). The file is
-        # listed in .gitignore so it stays out of version control.
+        # The temp file is created exclusively with mode 0600 in the target
+        # folder, so it is never readable by others.
+        # On Windows, POSIX modes do not apply: the file inherits the ACL of
+        # the checkout folder. rundev is a developer command, and the file
+        # is listed in .gitignore so it stays out of version control.
         temp_path = path.with_name(f'{path.name}.{secrets.token_hex(4)}.tmp')
         try:
             fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
                 with os.fdopen(fd, 'w', encoding='utf-8') as handle:
                     handle.write(contents)
-                os.replace(temp_path, path)
             except BaseException:
                 temp_path.unlink(missing_ok=True)
                 raise
@@ -377,6 +403,7 @@ class Command(BaseCommand):
                 'Could not write development superuser credentials to '
                 f'{path}: {exc}'
             ) from exc
+        return temp_path
 
     def _base_child_environment(self):
         environment = os.environ.copy()

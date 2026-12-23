@@ -134,7 +134,21 @@ class RundevSuperuserTests(TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(os.listdir(directory), ['credentials.txt'])
 
-    def test_failed_credentials_write_keeps_old_password_and_file(self):
+    def test_database_failure_keeps_old_file_and_removes_temp(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            path.write_text('old', encoding='utf-8')
+            with patch.object(command, '_configure_superuser', side_effect=RuntimeError('db down')):
+                with self.assertRaises(RuntimeError):
+                    command._rotate_superuser_credentials(path, 'new-password', 8443)
+            self.assertEqual(path.read_text(encoding='utf-8'), 'old')
+            self.assertEqual(os.listdir(directory), ['credentials.txt'])
+        user = get_user_model().objects.get(username=DEV_SUPERUSER_USERNAME)
+        self.assertTrue(user.check_password('old-password'))
+
+    def test_replace_failure_rolls_back_password_and_removes_temp(self):
         command = RundevCommand()
         command._configure_superuser('old-password')
         with TemporaryDirectory() as directory:

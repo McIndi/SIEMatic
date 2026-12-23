@@ -77,7 +77,10 @@ def _mk_parser(cmd_obj):
     return p
 
 def run_pipeline(data: Any, query: str, *, request=None, environ=None) -> Any:
-    logger.info("Starting pipeline with query: %s", query)
+    # DEBUG records below can contain query text and expanded arguments.
+    # Do not enable DEBUG for search2 in production. INFO and above never
+    # carry query text, argument values or exception messages.
+    logger.info("Starting pipeline")
     ctx = Context(request=request)
     logger.debug("Running pipeline: %s with initial data type: %s", query, type(data))
     kind = detect_kind(data)
@@ -127,14 +130,17 @@ def run_pipeline(data: Any, query: str, *, request=None, environ=None) -> Any:
         method = {"qs": "run_qs", "df": "run_df", "records": "run_records", None: "run_none"}[kind]
         logger.debug("Using method: %s for kind: %s", method, kind)
         if not hasattr(cmd, method):
-            logger.exception("Command %s does not support method %s", cmd.__class__.__name__, method)
+            logger.debug("Command %s does not support method %s", cmd.__class__.__name__, method)
             raise NotImplementedError(f"{cmd.__class__.__name__} does not support dataset type '{kind}'")
         current = getattr(cmd, method)(current, args, ctx)
         logger.debug("Stage result type: %s", type(current))
         try:
             kind = detect_kind(current)
         except Exception as e:
-            logger.exception("Failed to detect kind after stage: %s", e)
+            logger.warning(
+                "Failed to detect kind after stage: exception=%s", type(e).__name__
+            )
+            logger.debug("Detect kind traceback", exc_info=e)
             kind = None
     logger.info("Pipeline completed. Final result type: %s", type(current))
     max_rows = getattr(settings, "SIEMATIC_SEARCH", {}).get("MAX_ROWS", 10_000)

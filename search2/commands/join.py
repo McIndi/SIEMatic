@@ -95,7 +95,7 @@ class JoinCmd:
             query_parts.append(f"--select='{args.select}'")
         
         query = " ".join(query_parts)
-        logger.info(f"Running right-side query: {query}")
+        logger.debug(f"Running right-side query: {query}")
         
         result = run_pipeline(None, query, request=ctx.request)
         logger.info(f"Right-side query result type: {type(result)}")
