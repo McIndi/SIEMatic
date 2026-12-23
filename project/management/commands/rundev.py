@@ -17,6 +17,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.management import call_command
 from django.db import transaction
+import logging
 from django.core.management.base import BaseCommand, CommandError
 
 from project.signals import AGENT_GROUP_NAME
@@ -25,6 +26,7 @@ from tools.gen_dev_cert import DEFAULT_NAMES, generate_certificate
 
 DEV_AGENT_USERNAME = 'siematic-dev-agent'
 DEV_SUPERUSER_USERNAME = 'siematic-admin'
+logger = logging.getLogger(__name__)
 DEV_SUPERUSER_CREDENTIALS_FILENAME = 'rundev-superuser.txt'
 DEFAULT_WEB_PORT = 8000
 DEFAULT_INDEXER_PORT = 8001
@@ -349,25 +351,49 @@ class Command(BaseCommand):
         """Change the dev superuser password and the credentials file together.
 
         Order: write the new file to a temp file, save the password in the
-        database inside a transaction, then replace the real file. If the
-        database save fails, the temp file is removed and nothing changes. If
-        the replace fails, the transaction rolls back, so the old password
-        still matches the old file.
+        database and commit, then replace the real file. If the database save
+        or commit fails, the file is untouched. If the replace fails after the
+        commit, the old password is put back and the error is reported.
         """
+        user_model = get_user_model()
+        existing = user_model.objects.filter(username=DEV_SUPERUSER_USERNAME).first()
+        old_hash = existing.password if existing else None
         temp_path = self._stage_superuser_credentials(path, password, web_port)
         try:
             with transaction.atomic():
                 self._configure_superuser(password)
+            try:
                 self._replace_credentials_file(temp_path, path)
+            except CommandError:
+                self._restore_superuser_password(old_hash)
+                raise
         finally:
+            self._remove_temp_file(temp_path)
+
+    def _restore_superuser_password(self, old_hash):
+        user_model = get_user_model()
+        queryset = user_model.objects.filter(username=DEV_SUPERUSER_USERNAME)
+        if old_hash is None:
+            queryset.delete()
+        else:
+            queryset.update(password=old_hash)
+
+    def _remove_temp_file(self, temp_path):
+        # Best effort. A cleanup error must never hide the first error.
+        try:
             temp_path.unlink(missing_ok=True)
+        except Exception as exc:
+            logger.warning(
+                'Could not remove temporary credentials file: exception=%s',
+                type(exc).__name__,
+            )
 
     def _write_superuser_credentials(self, path, password, web_port):
         temp_path = self._stage_superuser_credentials(path, password, web_port)
         try:
             self._replace_credentials_file(temp_path, path)
         finally:
-            temp_path.unlink(missing_ok=True)
+            self._remove_temp_file(temp_path)
 
     def _replace_credentials_file(self, temp_path, path):
         try:

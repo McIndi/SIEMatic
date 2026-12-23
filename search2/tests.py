@@ -358,6 +358,9 @@ class PipelineArgumentErrorTests(TestCase):
                 f'search --model=nosuchapp.Thing --filter=x={marker}',
                 f'search --not-a-flag={marker}',
                 f'search --model=auth.User | groupby --by={marker}',
+                f"search --model=auth.User | join --model=auth.User --on='[\"{marker}\"]'",
+                f'run_saved_search {marker}-name',
+                f'search --model=auth.User | run_saved_search {marker}-name',
             ):
                 response = client.post(reverse('search2_run_api'), {'query': query}, format='json')
                 self.assertEqual(response.status_code, 400)

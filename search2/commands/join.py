@@ -123,9 +123,9 @@ class JoinCmd:
         """Perform the pandas merge."""
         from search2.engine.literals import parse_literal_list
         on_fields = parse_literal_list(args.on, "--on")
-        logger.info(f"Performing {args.how} join on fields {on_fields}")
-        logger.info(f"Left DataFrame shape: {df_left.shape}, columns: {list(df_left.columns)}")
-        logger.info(f"Right DataFrame shape: {df_right.shape}, columns: {list(df_right.columns)}")
+        logger.info("Performing join")
+        logger.info(f"Left DataFrame shape: {df_left.shape}")
+        logger.info(f"Right DataFrame shape: {df_right.shape}")
         
         # Check for potential matches
         left_keys = df_left[on_fields].drop_duplicates()
@@ -134,7 +134,7 @@ class JoinCmd:
         logger.info(f"Number of matching join key combinations: {len(merged_keys)} out of {len(left_keys)} left keys")
         
         result = pd.merge(df_left, df_right, on=on_fields, how=args.how)
-        logger.info(f"Result DataFrame shape: {result.shape}, columns: {list(result.columns)}")
+        logger.info(f"Result DataFrame shape: {result.shape}")
         
         # # Apply limit if specified
         # if args.limit is not None and args.limit > 0:

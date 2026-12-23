@@ -3,6 +3,7 @@ Tests for the project app.
 
 This module contains unit tests for profiles, authentication, and default permissions.
 """
+import contextlib
 import json
 import os
 import unittest
@@ -16,6 +17,7 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.forms.models import model_to_dict
+from django.db import transaction
 from django.db.utils import OperationalError
 from django.test import TestCase, Client, override_settings
 from django.urls import NoReverseMatch, reverse
@@ -148,7 +150,7 @@ class RundevSuperuserTests(TestCase):
         user = get_user_model().objects.get(username=DEV_SUPERUSER_USERNAME)
         self.assertTrue(user.check_password('old-password'))
 
-    def test_replace_failure_rolls_back_password_and_removes_temp(self):
+    def test_replace_failure_after_commit_restores_old_password(self):
         command = RundevCommand()
         command._configure_superuser('old-password')
         with TemporaryDirectory() as directory:
@@ -162,6 +164,44 @@ class RundevSuperuserTests(TestCase):
         user = get_user_model().objects.get(username=DEV_SUPERUSER_USERNAME)
         self.assertTrue(user.check_password('old-password'))
         self.assertFalse(user.check_password('new-password'))
+
+    def test_commit_failure_leaves_file_and_old_password(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        real_atomic = transaction.atomic
+
+        @contextlib.contextmanager
+        def failing_commit():
+            with real_atomic():
+                yield
+                raise OperationalError('commit failed')
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            path.write_text('old', encoding='utf-8')
+            with patch('project.management.commands.rundev.transaction.atomic', failing_commit):
+                with patch('os.replace') as replace:
+                    with self.assertRaises(OperationalError):
+                        command._rotate_superuser_credentials(path, 'new-password', 8443)
+            replace.assert_not_called()
+            self.assertEqual(path.read_text(encoding='utf-8'), 'old')
+            self.assertEqual(os.listdir(directory), ['credentials.txt'])
+        user = get_user_model().objects.get(username=DEV_SUPERUSER_USERNAME)
+        self.assertTrue(user.check_password('old-password'))
+
+    def test_cleanup_failure_does_not_hide_primary_error(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            with patch('os.replace', side_effect=OSError('disk full')), \
+                    patch('pathlib.Path.unlink', side_effect=PermissionError('locked-secret')), \
+                    self.assertLogs('project.management.commands.rundev', level='WARNING') as logs:
+                with self.assertRaises(CommandError) as raised:
+                    command._rotate_superuser_credentials(path, 'new-password', 8443)
+            self.assertIn('disk full', str(raised.exception))
+            self.assertIn('PermissionError', ''.join(logs.output))
+            self.assertNotIn('locked-secret', ''.join(logs.output))
 
     def test_rotate_sets_new_password_after_write(self):
         command = RundevCommand()
