@@ -70,6 +70,8 @@ def savedsearch_update(request, pk):
 	if saved_search.owner_id != request.user.pk:
 		# Visible through sharing or is_public, but only the owner may edit.
 		form = SavedSearchForm(instance=saved_search)
+		# Do not expose the recipient list or user directory to non-owners.
+		del form.fields['shared_with']
 		for field in form.fields.values():
 			field.disabled = True
 		return render(request, 'search2/savedsearch_form.html', {

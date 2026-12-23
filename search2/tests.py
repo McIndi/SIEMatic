@@ -144,6 +144,45 @@ class SavedSearchReadOnlyAccessTests(TestCase):
             self.assertNotEqual(search.name, 'Hacked')
             self.assertNotEqual(search.query, 'search hacked')
 
+    def test_read_only_response_hides_sharing_and_other_users(self):
+        self.login('ro_viewer')
+        for search in (self.shared, self.public):
+            response = self.client.get(reverse('savedsearch_update', args=[search.pk]))
+            self.assertNotIn('shared_with', response.context['form'].fields)
+            self.assertNotContains(response, 'shared_with')
+            for user in (self.owner, self.stranger):
+                self.assertNotContains(response, user.username)
+                self.assertNotContains(response, 'value="%d"' % user.pk)
+
+    def test_non_owner_preview_post_does_not_run_pipeline(self):
+        self.login('ro_viewer')
+        with patch('search2.engine.core.run_pipeline') as run:
+            response = self.client.post(
+                reverse('savedsearch_update', args=[self.shared.pk]),
+                {'name': 'Shared', 'query': 'search shared', 'preview': '1'},
+            )
+        self.assertEqual(response.status_code, 200)
+        run.assert_not_called()
+
+    def test_rejected_non_owner_post_leaves_every_field_unchanged(self):
+        self.login('ro_viewer')
+        for search in (self.shared, self.public):
+            before = (
+                search.name, search.query, search.is_public,
+                set(search.shared_with.values_list('pk', flat=True)),
+            )
+            self.client.post(reverse('savedsearch_update', args=[search.pk]), {
+                'name': 'Hacked', 'query': 'search hacked', 'is_public': 'on',
+                'shared_with': [self.viewer.pk, self.stranger.pk],
+            })
+            self.client.post(reverse('savedsearch_delete', args=[search.pk]))
+            search.refresh_from_db()
+            after = (
+                search.name, search.query, search.is_public,
+                set(search.shared_with.values_list('pk', flat=True)),
+            )
+            self.assertEqual(before, after)
+
     def test_user_without_access_gets_404(self):
         self.login('ro_stranger')
         self.assertEqual(self.client.get(reverse('savedsearch_update', args=[self.shared.pk])).status_code, 404)
