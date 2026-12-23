@@ -110,6 +110,11 @@ REVIEWED_PACKAGES: dict[tuple[str, str], str] = {
         "system libpq works instead. The Linux wheel also bundles LGPL "
         "libraries (libcrypt, libkeyutils) as separate files in "
         "psycopg_binary.libs. Listed in THIRD_PARTY_NOTICES.md."),
+    ("pandas", "3.0.5"): (
+        "The License field holds the BSD-3-Clause text followed by the "
+        "licence texts of code pandas includes (PSF, and others that mention "
+        "the GPL only as a comparison). The classifier says BSD License and "
+        "the LICENSE file in the wheel is BSD-3-Clause."),
     ("jszip", "3.10.1"): (
         "Vendored file. Dual licence, MIT or GPL-3.0-or-later. Used under "
         "MIT. The file header names both and pako (MIT)."),

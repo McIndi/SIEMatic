@@ -175,6 +175,7 @@ Each entry is in `REVIEWED_PACKAGES` in `tools/check_licenses.py`, by exact vers
 * `jszip 3.10.1`: Vendored file. Dual licence, MIT or GPL-3.0-or-later. Used under MIT. The file header names both and pako (MIT).
 * `mozilla-django-oidc 5.0.2`: MPL-2.0. Used unmodified as an installed package. No MPL file is changed.
 * `numpy 2.5.2`: Bundled shared libraries outside the allow list in Linux wheels: libgfortran (GPL-3.0-or-later WITH GCC-exception-3.1, which allows use in non-GPL programs) and libquadmath (LGPL-2.1-or-later). They sit in numpy.libs as separate files, so they stay replaceable. Listed in THIRD_PARTY_NOTICES.md.
+* `pandas 3.0.5`: The License field holds the BSD-3-Clause text followed by the licence texts of code pandas includes (PSF, and others that mention the GPL only as a comparison). The classifier says BSD License and the LICENSE file in the wheel is BSD-3-Clause.
 * `psycopg 3.3.5`: LGPL-3.0-only. Stays a separate, replaceable pip package that is never copied into or modified with our code. Source: https://github.com/psycopg/psycopg.
 * `psycopg-binary 3.3.5`: LGPL-3.0-only. Separate, replaceable package: plain psycopg with a system libpq works instead. The Linux wheel also bundles LGPL libraries (libcrypt, libkeyutils) as separate files in psycopg_binary.libs. Listed in THIRD_PARTY_NOTICES.md.
 * `python-dateutil 2.9.0.post0`: Metadata says only 'Dual License'. The LICENSE file in the wheel offers BSD-3-Clause or Apache-2.0, both on the allow list. Used under BSD-3-Clause.

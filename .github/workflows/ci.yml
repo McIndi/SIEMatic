@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+# Least privilege for every job. No job here writes to the repository.
+permissions:
+  contents: read
+
 env:
   DJANGO_SECRET_KEY: ci-secret-key-for-siematic-workflow-only-2026-07-28-keep-out-of-prod
 
