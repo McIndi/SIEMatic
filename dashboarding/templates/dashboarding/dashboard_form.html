@@ -121,7 +121,10 @@ document.addEventListener('click', function(e) {
       renderPreview(data);
     })
     .catch(error => {
-      document.getElementById('preview-pane').innerHTML = '<p class="text-danger">Error loading preview: ' + error.message + '</p>';
+      const message = document.createElement('p');
+      message.className = 'text-danger';
+      message.textContent = 'Error loading preview: ' + error.message;
+      document.getElementById('preview-pane').replaceChildren(message);
     });
   }
 });
@@ -129,7 +132,10 @@ document.addEventListener('click', function(e) {
 function renderPreview(data) {
   const pane = document.getElementById('preview-pane');
   if (data.error) {
-    pane.innerHTML = '<p class="text-danger">Error: ' + data.error + '</p>';
+    const message = document.createElement('p');
+    message.className = 'text-danger';
+    message.textContent = 'Error: ' + data.error;
+    pane.replaceChildren(message);
     return;
   }
   

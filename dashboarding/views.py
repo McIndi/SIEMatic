@@ -12,13 +12,11 @@ from .utils import format_kwargs_spec
 from .forms import DashboardForm, PanelFormSet, DashboardParamsForm
 from .models import Dashboard, Panel
 from search2.engine.core import PIPELINE_BUILTIN_FIELDS, run_pipeline
-from search2.utils import coerce_to_list_of_dicts
+from search2.utils import GENERIC_SEARCH_ERROR, coerce_to_list_of_dicts, log_search_failure
 import logging
 import json
 
 logger = logging.getLogger(__name__)
-
-GENERIC_SEARCH_ERROR = 'The search could not be run.'
 
 # Auto-refresh intervals offered on a dashboard, in seconds. Zero is off.
 REFRESH_CHOICES = [
@@ -152,8 +150,11 @@ def build_panel_data(dashboard, params, request):
                 environ=params,
             )
             entry['data'] = coerce_to_list_of_dicts(result)
-        except Exception:
-            logger.exception("Error running search for panel %s", panel.pk)
+        except Exception as exc:
+            log_search_failure(
+                'dashboard_panel', exc, getattr(request, 'user', None),
+                dashboard_id=dashboard.pk, panel_id=panel.pk,
+            )
             entry['error'] = GENERIC_SEARCH_ERROR
         panel_data.append(entry)
     return panel_data
@@ -292,14 +293,12 @@ def dashboard_delete(request, pk):
 @require_http_methods(["POST"])
 def panel_preview(request):
     search = request.POST.get('search', '')
-    logger.info("Panel preview called with search: %s", search)
     visualization_type = request.POST.get('visualization_type', 'table')
     x_field = request.POST.get('x_field', '')
     y_field = request.POST.get('y_field', '')
     by_field = request.POST.get('by_field', '')
     chart_type = request.POST.get('chart_type', 'line')
     defaults_str = request.POST.get('defaults', '{}')
-    logger.info("Received x_field: %s, y_field: %s, visualization_type: %s", x_field, y_field, visualization_type)
     
     if not search:
         return JsonResponse({'error': 'No search provided'})
@@ -338,6 +337,6 @@ def panel_preview(request):
             'by_field': by_field,
             'chart_type': chart_type,
         })
-    except Exception:
-        logger.exception("Error in panel_preview")
+    except Exception as exc:
+        log_search_failure('panel_preview', exc, request.user)
         return JsonResponse({'error': f'Error running search: {GENERIC_SEARCH_ERROR}'})

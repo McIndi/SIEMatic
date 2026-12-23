@@ -319,7 +319,22 @@ class PipelineArgumentErrorTests(TestCase):
             reverse('search2_run_api'), {'query': 'search --limit=1 | groupby'}, format='json'
         )
         self.assertEqual(response.status_code, 400)
-        self.assertIn('error', response.json())
+        self.assertEqual(response.json(), {'error': 'The search could not be run.'})
+        self.assertNotIn('groupby', response.content.decode())
+
+    def test_failure_log_has_class_and_id_but_no_message_or_query(self):
+        user = get_user_model().objects.create_user(username='logerroruser', password='testpass')
+        client = APIClient()
+        client.force_authenticate(user=user)
+        with patch('search2.api.run_pipeline', side_effect=ValueError('secret-token-in-args')):
+            with self.assertLogs('search2.utils', level='ERROR') as logs:
+                client.post(reverse('search2_run_api'), {'query': 'search token=hunter2'}, format='json')
+        text = '\n'.join(logs.output)
+        self.assertIn('ValueError', text)
+        self.assertIn('correlation_id=', text)
+        self.assertIn(f'user_id={user.pk}', text)
+        self.assertNotIn('secret-token-in-args', text)
+        self.assertNotIn('hunter2', text)
 
     def test_api_hides_unexpected_error_text(self):
         user = get_user_model().objects.create_user(username='hiddenerroruser', password='testpass')

@@ -157,9 +157,8 @@ class Command(BaseCommand):
         call_command('migrate', interactive=False, verbosity=options['verbosity'])
 
         superuser_password = secrets.token_urlsafe(32)
-        self._configure_superuser(superuser_password)
         credentials_path = project_root / DEV_SUPERUSER_CREDENTIALS_FILENAME
-        self._write_superuser_credentials(
+        self._rotate_superuser_credentials(
             credentials_path,
             superuser_password,
             options['web_port'],
@@ -345,20 +344,34 @@ class Command(BaseCommand):
             'password',
         ])
 
+    def _rotate_superuser_credentials(self, path, password, web_port):
+        # Write the file first. If the write fails, the old password still
+        # works and no unusable credential is left behind.
+        self._write_superuser_credentials(path, password, web_port)
+        self._configure_superuser(password)
+
     def _write_superuser_credentials(self, path, password, web_port):
         contents = (
             f'URL=https://localhost:{web_port}/admin/\n'
             f'USERNAME={DEV_SUPERUSER_USERNAME}\n'
             f'PASSWORD={password}\n'
         )
+        # The file is created exclusively with mode 0600 in the target folder,
+        # then moved into place with os.replace, so it is never readable by
+        # others and a failed write leaves any old file untouched.
+        # On Windows, POSIX modes do not apply: access comes from the folder
+        # permissions (the project folder under the user profile). The file is
+        # listed in .gitignore so it stays out of version control.
+        temp_path = path.with_name(f'{path.name}.{secrets.token_hex(4)}.tmp')
         try:
-            # Create the file owner-only from the start, so the password is
-            # never readable under the default umask. Remove any older file
-            # first so its looser mode is not kept.
-            path.unlink(missing_ok=True)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-                handle.write(contents)
+            fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                    handle.write(contents)
+                os.replace(temp_path, path)
+            except BaseException:
+                temp_path.unlink(missing_ok=True)
+                raise
         except OSError as exc:
             raise CommandError(
                 'Could not write development superuser credentials to '

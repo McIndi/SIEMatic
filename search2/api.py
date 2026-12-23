@@ -7,13 +7,11 @@ from drf_spectacular.utils import extend_schema
 import logging
 
 from search2.engine.core import run_pipeline
-from search2.utils import coerce_to_list_of_dicts
+from search2.utils import GENERIC_SEARCH_ERROR, coerce_to_list_of_dicts, log_search_failure
 from .models import SavedSearch
 from .serializers import SavedSearchSerializer
 
 logger = logging.getLogger(__name__)
-
-GENERIC_SEARCH_ERROR = 'The search could not be run.'
 
 
 class SearchRunRequestSerializer(serializers.Serializer):
@@ -47,8 +45,8 @@ class Search2RunView(APIView):
             result = run_pipeline(None, query, request=request)
             rows = coerce_to_list_of_dicts(result)
             return Response({"rows": rows, "meta": {"count": len(rows)}})
-        except Exception:
-            logger.exception("[search2 API] Error occurred while running pipeline")
+        except Exception as exc:
+            log_search_failure('search2_run_api', exc, request.user)
             return Response({"error": GENERIC_SEARCH_ERROR}, status=400)
 
 

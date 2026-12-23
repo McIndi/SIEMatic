@@ -114,14 +114,48 @@ class RundevSuperuserTests(TestCase):
             )
 
     @unittest.skipIf(os.name == 'nt', 'POSIX file modes only')
-    def test_write_superuser_credentials_is_owner_only(self):
+    def test_write_superuser_credentials_creates_file_owner_only(self):
         command = RundevCommand()
+        modes = []
+        real_replace = os.replace
+
+        def replace_and_record(source, target):
+            modes.append(os.stat(source).st_mode & 0o777)
+            real_replace(source, target)
+
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'credentials.txt'
             path.write_text('old', encoding='utf-8')
             path.chmod(0o644)
-            command._write_superuser_credentials(path, 'random-password', 8443)
+            with patch('os.chmod', side_effect=AssertionError('chmod not allowed')), \
+                    patch('os.replace', side_effect=replace_and_record):
+                command._write_superuser_credentials(path, 'random-password', 8443)
+            self.assertEqual(modes, [0o600])
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(os.listdir(directory), ['credentials.txt'])
+
+    def test_failed_credentials_write_keeps_old_password_and_file(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            path.write_text('old', encoding='utf-8')
+            with patch('os.replace', side_effect=OSError('disk full')):
+                with self.assertRaises(CommandError):
+                    command._rotate_superuser_credentials(path, 'new-password', 8443)
+            self.assertEqual(path.read_text(encoding='utf-8'), 'old')
+            self.assertEqual(os.listdir(directory), ['credentials.txt'])
+        user = get_user_model().objects.get(username=DEV_SUPERUSER_USERNAME)
+        self.assertTrue(user.check_password('old-password'))
+        self.assertFalse(user.check_password('new-password'))
+
+    def test_rotate_sets_new_password_after_write(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        with TemporaryDirectory() as directory:
+            command._rotate_superuser_credentials(Path(directory) / 'c.txt', 'new-password', 8443)
+        user = get_user_model().objects.get(username=DEV_SUPERUSER_USERNAME)
+        self.assertTrue(user.check_password('new-password'))
 
     @patch('project.management.commands.rundev.subprocess.Popen')
     def test_start_assigns_child_to_process_job(self, popen):

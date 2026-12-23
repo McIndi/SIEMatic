@@ -279,6 +279,14 @@ class DashboardDataEndpointTests(TestCase):
         self.assertEqual(error, 'The search could not be run.')
         self.assertNotIn('bad pipeline', error)
 
+    def test_a_panel_argument_error_returns_generic_message(self):
+        with patch('dashboarding.views.run_pipeline') as run_pipeline:
+            run_pipeline.side_effect = PipelineArgumentError('usage: groupby --secret-flag')
+            response = self.client.post(self.url)
+
+        self.assertEqual(response.json()['panels'][0]['error'], 'The search could not be run.')
+        self.assertNotIn('secret-flag', response.content.decode())
+
     def test_it_persists_the_refresh_interval(self):
         with patch('dashboarding.views.run_pipeline') as run_pipeline:
             run_pipeline.return_value = []
