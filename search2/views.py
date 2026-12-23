@@ -66,7 +66,18 @@ def savedsearch_update(request, pk):
 	"""
 	logger = logging.getLogger(__name__)
 	logger.info("Entered savedsearch_update view for pk=%s", pk)
-	saved_search = get_object_or_404(SavedSearch, pk=pk, owner=request.user)
+	saved_search = get_object_or_404(SavedSearch.objects.visible_to(request.user), pk=pk)
+	if saved_search.owner_id != request.user.pk:
+		# Visible through sharing or is_public, but only the owner may edit.
+		form = SavedSearchForm(instance=saved_search)
+		for field in form.fields.values():
+			field.disabled = True
+		return render(request, 'search2/savedsearch_form.html', {
+			'form': form,
+			'read_only': True,
+			'preview_data': None,
+			'help_rows': generate_command_help_rows(),
+		})
 	preview_data = None
 	if request.method == 'POST':
 		form = SavedSearchForm(request.POST, instance=saved_search)
