@@ -1,6 +1,6 @@
 """Write or check THIRD_PARTY_NOTICES.md.
 
-    python tools/notices.py --write sbom/siematic-python.cdx.json
+    python tools/notices.py --write <linux sbom> <windows sbom>
     python tools/notices.py --check [sbom/siematic-python.cdx.json]
 
 The package table comes from the Python SBOM and sbom/vendored.cdx.json. The
@@ -46,7 +46,7 @@ instructions are in `sbom/README.md`.
 
 This file is checked against `requirements.txt` and `sbom/vendored.cdx.json`
 by `python tools/notices.py --check`. Do not edit the tables by hand: run
-`python tools/notices.py --write <python sbom>`.
+`python tools/notices.py --write <linux sbom> <windows sbom>`.
 
 ## Licence terms that need attention
 
@@ -101,7 +101,7 @@ and ship with each release next to this file.
   * OPEN: numpy libquadmath: replacement or relinking terms for users of a closed build (Grant or counsel).
 * `msvcp140` (Windows): Microsoft Visual C++ Redistributable, Microsoft Software License Terms.
   Shipped only as the unmodified file inside the wheel, never alone.
-  * OPEN: msvcp140 (numpy and pandas Windows wheels): the Microsoft redistribution terms text is not in this repository (Grant or counsel).
+  * OPEN: msvcp140 (numpy and pandas Windows wheels): notice issue only, the licence is approved. The text of the Microsoft Software License Terms is not yet in this repository (Grant or counsel).
 
 ### pandas
 
@@ -207,7 +207,9 @@ def _rows(boms: list[dict]) -> list[tuple[str, str, str, str, str]]:
     rows = []
     for name, ver, marker in sorted(requirement_rows()):
         if (name, ver) not in found:
-            raise SystemExit(f"{name} {ver} is in requirements.txt but in none of the given SBOMs")
+            raise SystemExit(
+                f"{name} {ver} is in requirements.txt but in none of the given SBOMs. "
+                "Pass one SBOM per platform (a Windows-only package needs the Windows SBOM).")
         rows.append(("Python", found[(name, ver)][0], ver, found[(name, ver)][1], marker))
     vend = json.loads(VENDORED.read_text(encoding="utf-8"))
     for c in vend["components"]:
@@ -275,13 +277,20 @@ def main(argv=None) -> int:
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--platform", help="sys.platform value the SBOM was built on (default: this one)")
-    ap.add_argument("sbom", nargs="*", help="Python SBOM(s) (CycloneDX JSON)")
+    ap.add_argument("sbom", nargs="*", help="--write: one Python SBOM per platform "
+                    "(CycloneDX JSON). --check: the one SBOM built on --platform.")
     args = ap.parse_args(argv)
+    if args.write == args.check:
+        ap.error("give exactly one of --write or --check")
+    if args.check and len(args.sbom) > 1:
+        ap.error("--check takes at most one SBOM (the one built on --platform); "
+                 "run it once per platform SBOM")
     boms = [json.loads(Path(f).read_text(encoding="utf-8")) for f in args.sbom]
     bom = boms[0] if boms else None
     if args.write:
         if not boms:
-            ap.error("--write needs at least one Python SBOM")
+            ap.error("--write needs the Python SBOM of every platform that "
+                     "requirements.txt names (Linux and Windows)")
         NOTICES.write_text(render(boms), encoding="utf-8", newline="\n")
         print(f"wrote {NOTICES.name}")
         return 0

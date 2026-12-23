@@ -14,7 +14,7 @@ instructions are in `sbom/README.md`.
 
 This file is checked against `requirements.txt` and `sbom/vendored.cdx.json`
 by `python tools/notices.py --check`. Do not edit the tables by hand: run
-`python tools/notices.py --write <python sbom>`.
+`python tools/notices.py --write <linux sbom> <windows sbom>`.
 
 ## Licence terms that need attention
 
@@ -69,7 +69,7 @@ and ship with each release next to this file.
   * OPEN: numpy libquadmath: replacement or relinking terms for users of a closed build (Grant or counsel).
 * `msvcp140` (Windows): Microsoft Visual C++ Redistributable, Microsoft Software License Terms.
   Shipped only as the unmodified file inside the wheel, never alone.
-  * OPEN: msvcp140 (numpy and pandas Windows wheels): the Microsoft redistribution terms text is not in this repository (Grant or counsel).
+  * OPEN: msvcp140 (numpy and pandas Windows wheels): notice issue only, the licence is approved. The text of the Microsoft Software License Terms is not yet in this repository (Grant or counsel).
 
 ### pandas
 

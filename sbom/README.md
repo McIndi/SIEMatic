@@ -46,5 +46,14 @@ a missing licence, or an LGPL, MPL-2.0 or native-bundling package that has no
 
 1. Update `requirements.txt` (or `tools/vendor_manifest.json` and `sbom/vendored.cdx.json`).
 2. Run the check. Add a `REVIEWED_PACKAGES` entry, with the reason, if it asks.
-3. Run `bash tools/build_sbom.sh`, then
-   `python tools/notices.py --write sbom/dist/siematic-python.cdx.json`.
+3. Build the Python SBOM on each platform that `requirements.txt` names:
+   run `bash tools/build_sbom.sh` on Linux (the `sbom` CI job uploads the
+   result as the `sbom` artifact) and on Windows. Copy each
+   `siematic-python.cdx.json` to a different name, then regenerate the notices
+   with both:
+   `python tools/notices.py --write linux.cdx.json windows.cdx.json`.
+   Regeneration stops with an error if a pinned package is in none of the
+   SBOMs, for example `pywin32` without the Windows one.
+4. Check on each platform with its own SBOM:
+   `python tools/notices.py --check sbom/dist/siematic-python.cdx.json`
+   (one SBOM per run).

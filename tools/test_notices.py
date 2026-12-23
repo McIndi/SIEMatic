@@ -68,6 +68,25 @@ class SbomPerPlatform(unittest.TestCase):
         self.assertTrue(out)
 
 
+class CommandLine(unittest.TestCase):
+    def test_check_rejects_several_sboms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "a.json"
+            a.write_text('{"components": []}', encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm:
+                nt.main(["--check", str(a), str(a)])
+            self.assertEqual(cm.exception.code, 2)
+
+    def test_write_needs_every_platform(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "a.json"
+            a.write_text('{"components": []}', encoding="utf-8")
+            with mock.patch.object(nt, "requirement_rows", return_value={("winonly", "2", "m")}):
+                with self.assertRaises(SystemExit) as cm:
+                    nt.main(["--write", str(a)])
+            self.assertIn("one SBOM per platform", str(cm.exception.code))
+
+
 class OpenItems(unittest.TestCase):
     def test_open_line_found(self):
         text = "fine\n* OPEN: numpy libquadmath: GCC version\n"
