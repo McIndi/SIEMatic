@@ -247,11 +247,12 @@ def _norm_name(name: str) -> str:
 
 
 def bundles_libraries(dist) -> bool:
-    """True when the RECORD lists a top-level *.libs or *.dylibs folder, which
-    auditwheel and delvewheel create for shared libraries from other projects."""
+    """True when the RECORD lists a *.libs or *.dylibs folder at any depth,
+    which auditwheel, delocate and delvewheel create for shared libraries from
+    other projects. Every folder component counts, not only the first."""
     for entry in dist.files or []:
-        first = str(entry).replace("\\", "/").split("/")[0]
-        if first.endswith((".libs", ".dylibs")):
+        folders = str(entry).replace("\\", "/").split("/")[:-1]
+        if any(part.endswith((".libs", ".dylibs")) for part in folders):
             return True
     return False
 

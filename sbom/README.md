@@ -19,16 +19,24 @@ pinned version, as the policy asks.
 
     bash tools/build_sbom.sh
 
-The script writes `sbom/dist/` with the two SBOMs, `LICENSE` and
-`THIRD_PARTY_NOTICES.md`. The tool versions are pinned in
+The script writes `sbom/dist/` with the two SBOMs, `LICENSE`,
+`THIRD_PARTY_NOTICES.md` and `siematic-licences.zip` (the texts in `sbom/licenses`). The tool versions are pinned in
 `tools/requirements-sbom.txt`. The `release` workflow runs the same script on
-a `v*` tag and attaches the files to the GitHub release.
+a `v*` tag and attaches those five files to the GitHub release with
+`tools/upload_release_assets.sh`, which names each file (`gh release upload`
+takes files, not folders). `bash tools/upload_release_assets.sh <tag> --dry-run`
+lists exactly what would be uploaded. There is no `--clobber`: an asset that
+exists is never replaced silently.
+
+`python tools/check_notices_open.py` fails while the notices hold an OPEN
+item. The release workflow has that step ready but disabled until SIEMatic has
+a closed build.
 
 ## Check
 
     python tools/check_licenses.py     # in an environment with only requirements.txt
     python tools/notices.py --check    # notices match requirements.txt and vendored SBOM
-    python -m unittest discover -s tools -p "test_check_licenses.py"
+    python -m unittest discover -s tools -p "test_*.py"
 
 CI runs these in the `licence-check` job. The check fails on a blocked licence,
 a missing licence, or an LGPL, MPL-2.0 or native-bundling package that has no

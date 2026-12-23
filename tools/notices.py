@@ -80,11 +80,20 @@ and ship with each release next to this file.
   Allowed for closed builds because of the exception. Texts:
   `licenses/gpl-3.0.txt` and `licenses/gcc-runtime-exception-3.1.txt`.
 * `libquadmath` (Linux): LGPL-2.1-or-later. A separate shared library in
-  `numpy.libs`, unmodified and replaceable. Text: `licenses/lgpl-2.1.txt`.
-  Source: https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libquadmath (the GCC
-  release that built the wheel is named in the numpy source distribution).
+  `numpy.libs`, unmodified. Text: `licenses/lgpl-2.1.txt`. What is proven:
+  file `numpy.libs/libquadmath-2284e583-a9307bba.so.0.0.0` in
+  `numpy-2.5.2-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl`,
+  sha256 `6bc3069003caec1f075be3c51ae8355332f081fa9465910c4b5724e7fe7d8ad4`.
+  The wheel metadata names no GCC version and the file has no compiler
+  string. The only compiler strings in the wheel are in
+  `libscipy_openblas64_` (GCC 14.2.1 and 8.5.0); they do not show which GCC
+  built libquadmath. Generic source tree, not a version: https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libquadmath
+  * OPEN: numpy libquadmath: the exact GCC version it was built from, and the source URL for that version (Grant or counsel).
+  * OPEN: numpy libquadmath: how source is delivered (LGPL offer or link) for release builds (Grant or counsel).
+  * OPEN: numpy libquadmath: replacement or relinking terms for users of a closed build (Grant or counsel).
 * `msvcp140` (Windows): Microsoft Visual C++ Redistributable, Microsoft Software License Terms.
   Shipped only as the unmodified file inside the wheel, never alone.
+  * OPEN: msvcp140 (numpy and pandas Windows wheels): the Microsoft redistribution terms text is not in this repository (Grant or counsel).
 
 ### pandas
 
@@ -101,11 +110,21 @@ and ship with each release next to this file.
 * `libpcre` (Linux): BSD-3-Clause.
 * `libselinux` (Linux): public domain.
 * `libcrypt` (Linux, libxcrypt): LGPL-2.1-or-later. Separate shared file,
-  unmodified, replaceable. Text: `licenses/lgpl-2.1.txt`. Source:
-  https://github.com/besser82/libxcrypt
-* `libkeyutils` (Linux): LGPL-2.1-or-later. Separate shared file, unmodified,
-  replaceable. Text: `licenses/lgpl-2.1.txt`. Source:
+  unmodified. Text: `licenses/lgpl-2.1.txt`. Proven: file
+  `psycopg_binary.libs/libcrypt-bc2db45e.so.1`, sha256
+  `e2a6f6ff300e287a60dfc0c6fdb76ee01e333068df7c60b4e87453d942ccda65`, in
+  `psycopg_binary-3.3.5-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl`;
+  it carries the compiler string GCC 10.2.1 and no libxcrypt version.
+  Project: https://github.com/besser82/libxcrypt
+  * OPEN: psycopg-binary libcrypt: the exact libxcrypt version and its source URL (Grant or counsel).
+* `libkeyutils` (Linux): LGPL-2.1-or-later. Separate shared file, unmodified.
+  Text: `licenses/lgpl-2.1.txt`. Proven: file
+  `psycopg_binary.libs/libkeyutils-dfe70bd6.so.1.5`, sha256
+  `c29e41b03cf4b2dffbfb4960946e2b42f82c0ca5d53d231d3f0fc597ba274488`; the
+  binary contains the string `1.5.8`. Project:
   https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git
+  * OPEN: psycopg-binary libkeyutils: that 1.5.8 is the keyutils release, and the source URL for that exact version (Grant or counsel).
+* OPEN: psycopg-binary (libcrypt, libkeyutils): how source is delivered, and replacement or relinking terms for users of a closed build (Grant or counsel).
 * `psycopg` and `psycopg-binary` themselves: LGPL-3.0-only. Text: `licenses/lgpl-3.0.txt`.
 
 ### cryptography
@@ -113,6 +132,12 @@ and ship with each release next to this file.
 * OpenSSL, linked statically: Apache-2.0.
 * Compiled Rust crates, listed with their licences in the `sboms` folder of
   the installed package.
+
+## Open items
+
+Lines marked OPEN (the word, then a colon, at the start of the item) name a component and the fact that is still
+missing. They are allowed in the source repository. `tools/check_notices_open.py`
+fails a closed-build release while any remain.
 
 ## Other licence texts
 
@@ -134,24 +159,58 @@ def _norm(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def _rows(python_bom: dict | None) -> list[tuple[str, str, str, str]]:
+_REQ = re.compile(r"\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]*\])?\s*==\s*([^\s;#]+)\s*(?:;\s*([^#]*))?")
+_MARKER = re.compile(r"(sys_platform|platform_system|os_name)\s*(==|!=)\s*'([^']*)'$")
+
+
+def marker_applies(marker: str, platform: str) -> bool:
+    """Evaluate the one marker shape this repo uses. Anything else raises, so
+    a new kind of marker cannot pass unnoticed."""
+    if not marker:
+        return True
+    m = _MARKER.match(marker.strip())
+    if not m or m.group(1) != "sys_platform":
+        raise ValueError(f"unsupported requirement marker: {marker!r}")
+    same = platform == m.group(3)
+    return same if m.group(2) == "==" else not same
+
+
+def requirement_rows() -> set[tuple[str, str, str]]:
+    """(name, version, marker) for every pinned line of requirements.txt."""
+    rows = set()
+    for line in REQUIREMENTS.read_text(encoding="utf-8").splitlines():
+        m = _REQ.match(line)
+        if m and not line.lstrip().startswith("#"):
+            rows.add((_norm(m.group(1)), m.group(2), (m.group(3) or "").strip()))
+    return rows
+
+
+def _rows(boms: list[dict]) -> list[tuple[str, str, str, str, str]]:
+    """Table rows: kind, name, version, licence, marker. Every requirement
+    must be found in one of the SBOMs, which supply the licence."""
+    found = {}
+    for bom in boms:
+        for c in bom["components"]:
+            found[(_norm(c["name"]), c.get("version", ""))] = (c["name"], _lic(c))
     rows = []
-    if python_bom is not None:
-        for c in python_bom["components"]:
-            rows.append(("Python", c["name"], c.get("version", ""), _lic(c)))
+    for name, ver, marker in sorted(requirement_rows()):
+        if (name, ver) not in found:
+            raise SystemExit(f"{name} {ver} is in requirements.txt but in none of the given SBOMs")
+        rows.append(("Python", found[(name, ver)][0], ver, found[(name, ver)][1], marker))
     vend = json.loads(VENDORED.read_text(encoding="utf-8"))
     for c in vend["components"]:
-        rows.append(("Vendored", c["name"], c.get("version", ""), _lic(c)))
+        rows.append(("Vendored", c["name"], c.get("version", ""), _lic(c), ""))
     return sorted(rows, key=lambda r: (r[0], r[1].lower()))
 
 
-def render(python_bom: dict) -> str:
+def render(boms: list[dict]) -> str:
     out = [HEADER, "## Packages\n",
-           "| Kind | Name | Version | Declared licence | Used under |",
-           "| --- | --- | --- | --- | --- |"]
-    for kind, name, ver, lic in _rows(python_bom):
+           "| Kind | Name | Version | Declared licence | Used under | Only when |",
+           "| --- | --- | --- | --- | --- | --- |"]
+    for kind, name, ver, lic, marker in _rows(boms):
         used = USED_UNDER.get(_norm(name), "")
-        out.append(f"| {kind} | {name} | {ver} | {lic} | {used} |")
+        only = f"`{marker}`" if marker else ""
+        out.append(f"| {kind} | {name} | {ver} | {lic} | {used} | {only} |")
     out += ["", "## Reviewed packages", "",
             "Each entry is in `REVIEWED_PACKAGES` in `tools/check_licenses.py`, "
             "by exact version.", ""]
@@ -160,37 +219,41 @@ def render(python_bom: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def table_entries(text: str) -> set[tuple[str, str, str]]:
+def table_entries(text: str) -> set[tuple[str, str, str, str]]:
     found = set()
     for line in text.splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) == 5 and cells[0] in ("Python", "Vendored"):
-            found.add((cells[0], _norm(cells[1]), cells[2]))
+        if len(cells) == 6 and cells[0] in ("Python", "Vendored"):
+            found.add((cells[0], _norm(cells[1]), cells[2], cells[5].strip("`")))
     return found
 
 
-def expected() -> set[tuple[str, str, str]]:
-    want = set()
-    for line in REQUIREMENTS.read_text(encoding="utf-8").splitlines():
-        m = re.match(r"\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]*\])?\s*==\s*([^\s;#]+)", line)
-        if m:
-            want.add(("Python", _norm(m.group(1)), m.group(2)))
-    vend = json.loads(VENDORED.read_text(encoding="utf-8"))
-    for c in vend["components"]:
-        want.add(("Vendored", _norm(c["name"]), c.get("version", "")))
-    return want
-
-
-def check(python_bom: dict | None) -> list[str]:
+def check(python_bom: dict | None, platform: str | None = None) -> list[str]:
+    """Two comparisons, each failing both ways:
+    1. the notices table equals requirements.txt (with markers) plus the
+       vendored SBOM;
+    2. given a Python SBOM built on `platform`, its packages equal the
+       requirements whose marker applies on that platform."""
     if not NOTICES.exists():
         return ["THIRD_PARTY_NOTICES.md is missing"]
+    platform = platform or sys.platform
     have = table_entries(NOTICES.read_text(encoding="utf-8"))
-    want = expected()
+    want = {("Python", n, v, m) for n, v, m in requirement_rows()}
+    vend = json.loads(VENDORED.read_text(encoding="utf-8"))
+    want |= {("Vendored", _norm(c["name"]), c.get("version", ""), "") for c in vend["components"]}
+    problems = [f"notices lack: {k} {n} {v} {m}".rstrip() for k, n, v, m in sorted(want - have)]
+    problems += [f"notices list something not pinned: {k} {n} {v} {m}".rstrip()
+                 for k, n, v, m in sorted(have - want)]
     if python_bom is not None:
-        want |= {("Python", _norm(c["name"]), c.get("version", ""))
-                 for c in python_bom["components"]}
-    problems = [f"not in notices: {k} {n} {v}" for k, n, v in sorted(want - have)]
-    problems += [f"in notices but not shipped: {k} {n} {v}" for k, n, v in sorted(have - want)]
+        try:
+            here = {(n, v) for n, v, m in requirement_rows() if marker_applies(m, platform)}
+        except ValueError as exc:
+            return problems + [str(exc)]
+        actual = {(_norm(c["name"]), c.get("version", "")) for c in python_bom["components"]}
+        problems += [f"SBOM lacks a package required on {platform}: {n} {v}"
+                     for n, v in sorted(here - actual)]
+        problems += [f"SBOM has a package not required on {platform}: {n} {v}"
+                     for n, v in sorted(actual - here)]
     return problems
 
 
@@ -199,16 +262,18 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--check", action="store_true")
-    ap.add_argument("sbom", nargs="?", help="Python SBOM (CycloneDX JSON)")
+    ap.add_argument("--platform", help="sys.platform value the SBOM was built on (default: this one)")
+    ap.add_argument("sbom", nargs="*", help="Python SBOM(s) (CycloneDX JSON)")
     args = ap.parse_args(argv)
-    bom = json.loads(Path(args.sbom).read_text(encoding="utf-8")) if args.sbom else None
+    boms = [json.loads(Path(f).read_text(encoding="utf-8")) for f in args.sbom]
+    bom = boms[0] if boms else None
     if args.write:
-        if bom is None:
-            ap.error("--write needs the Python SBOM")
-        NOTICES.write_text(render(bom), encoding="utf-8", newline="\n")
+        if not boms:
+            ap.error("--write needs at least one Python SBOM")
+        NOTICES.write_text(render(boms), encoding="utf-8", newline="\n")
         print(f"wrote {NOTICES.name}")
         return 0
-    problems = check(bom)
+    problems = check(bom, args.platform)
     for p in problems:
         print(p)
     if problems:

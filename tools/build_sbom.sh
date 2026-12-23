@@ -32,9 +32,19 @@ python -m venv "$work/tools"
   --output-file "$out/siematic-python.cdx.json"
 cp "$root/sbom/vendored.cdx.json" "$out/vendored.cdx.json"
 cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$out/"
-rm -rf "$out/licenses" && cp -r "$root/sbom/licenses" "$out/licenses"
+# A release asset must be a file, so the licence texts travel in one archive.
+rm -f "$out/siematic-licences.zip"
+"$(py "$work/tools")" - "$root/sbom/licenses" "$out/siematic-licences.zip" <<'PY'
+import sys, zipfile
+from pathlib import Path
+src, dest = Path(sys.argv[1]), sys.argv[2]
+with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+    for f in sorted(src.iterdir()):
+        z.write(f, f"licenses/{f.name}")
+PY
 
 # Fail if the notices do not match the SBOMs, or a licence is not accepted.
 "$(py "$work/runtime")" "$root/tools/check_licenses.py"
 python "$root/tools/notices.py" --check "$out/siematic-python.cdx.json"
 ls -l "$out"
+# Every release asset is a regular file; see tools/upload_release_assets.sh.

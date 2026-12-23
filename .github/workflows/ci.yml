@@ -183,7 +183,7 @@ jobs:
           python -m pip --python "$RUNNER_TEMP/runtime/bin/python" install -r requirements.txt
 
       - name: Test the licence check
-        run: python -m unittest discover -s tools -p "test_check_licenses.py"
+        run: python -m unittest discover -s tools -p "test_*.py"
 
       - name: Fail on a blocked or unreviewed licence
         run: |
@@ -191,6 +191,7 @@ jobs:
 
       - name: Check the third-party notices
         run: python tools/notices.py --check
+
 
   sbom:
     runs-on: ubuntu-latest
@@ -206,6 +207,9 @@ jobs:
 
       - name: Build the SBOM
         run: bash tools/build_sbom.sh
+
+      - name: List the release assets (dry run)
+        run: bash tools/upload_release_assets.sh v0.0.0-dry-run --dry-run
 
       - name: Upload the SBOM
         uses: actions/upload-artifact@v4

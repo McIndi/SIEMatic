@@ -102,6 +102,16 @@ class BundledLibraries(unittest.TestCase):
         rec = ["fake\\x.py", "fake.dylibs\\libbar.dylib"]
         self.assertTrue(problems("fake", "1.0", files=rec, **self.FIELDS))
 
+    def test_nested_libs_and_dylibs_folders(self):
+        for rec in (["fake/.dylibs/libbar.dylib"], ["fake/sub/fake.libs/libbar.so"],
+                    ["fake\\.dylibs\\libbar.dylib"]):
+            self.assertTrue(problems("fake", "1.0", files=rec, **self.FIELDS), rec)
+        self.assertEqual(problems("fake", "1.0", notices="### fake\n",
+                                  files=["fake/.dylibs/libbar.dylib"], **self.FIELDS), [])
+
+    def test_file_named_like_libs_is_not_a_folder(self):
+        self.assertEqual(problems("plain", "1.0", files=["plain/data.libs"], **self.FIELDS), [])
+
     def test_no_libs_folder_needs_nothing(self):
         self.assertEqual(problems("plain", "1.0", files=["plain/a.py"], **self.FIELDS), [])
 
