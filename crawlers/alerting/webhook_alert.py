@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import socket
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 SIGNATURE_HEADER = "X-SIEMatic-Signature"
 DEFAULT_TIMEOUT = 10
+DEFAULT_ATTEMPT_DEADLINE = 15
 DEFAULT_ATTEMPTS = 3
 DEFAULT_BACKOFF = 1.0
 MESSAGE_LIMIT = 500
@@ -37,10 +39,22 @@ class WebhookRefused(Exception):
     """The destination breaks the configured policy. Never retried."""
 
 
+# Blocked by network as well as by the ipaddress flags, so the policy does not
+# depend on how a given Python version classifies these ranges.
+_BLOCKED_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "100.64.0.0/10",    # carrier-grade NAT (includes 100.100.100.200)
+    "2002::/16",        # 6to4
+    "64:ff9b::/96",     # NAT64
+    "64:ff9b:1::/48",   # local-use NAT64
+))
+
+
 def _is_blocked_address(value):
     ip = ipaddress.ip_address(value.split("%", 1)[0])
     if getattr(ip, "ipv4_mapped", None):
         ip = ip.ipv4_mapped
+    if any(ip.version == net.version and ip in net for net in _BLOCKED_NETWORKS):
+        return True
     return (
         ip.is_private
         or ip.is_loopback
@@ -56,9 +70,12 @@ def _make_guarded(connection_class):
 
     class Guarded(connection_class):
         allow_private = False
+        tracked = None
 
         def _new_conn(self):
             sock = super()._new_conn()
+            if self.tracked is not None:
+                self.tracked.append(sock)
             if not self.allow_private:
                 try:
                     blocked = _is_blocked_address(sock.getpeername()[0])
@@ -75,13 +92,15 @@ def _make_guarded(connection_class):
 class _GuardedAdapter(HTTPAdapter):
     def __init__(self, allow_private, **kwargs):
         self._allow_private = allow_private
+        self.sockets = []  # every socket opened, so a deadline can close them
         super().__init__(**kwargs)
 
     def init_poolmanager(self, *args, **kwargs):
         super().init_poolmanager(*args, **kwargs)
         allow = self._allow_private
-        http_conn = type("HTTPConn", (_make_guarded(HTTPConnection),), {"allow_private": allow})
-        https_conn = type("HTTPSConn", (_make_guarded(HTTPSConnection),), {"allow_private": allow})
+        http_conn = type("HTTPConn", (_make_guarded(HTTPConnection),), {"allow_private": allow, "tracked": self.sockets})
+        https_conn = type("HTTPSConn", (_make_guarded(HTTPSConnection),),
+                          {"allow_private": allow, "tracked": self.sockets})
         http_pool = type("HTTPPool", (HTTPConnectionPool,), {"ConnectionCls": http_conn})
         https_pool = type("HTTPSPool", (HTTPSConnectionPool,), {"ConnectionCls": https_conn})
         self.poolmanager.pool_classes_by_scheme = {"http": http_pool, "https": https_pool}
@@ -95,7 +114,8 @@ class WebhookAlert(BaseAlertingPlugin):
       urls                    list of destination URLs (required)
       secret_env              name of an environment variable that holds the
                               HMAC-SHA256 secret (optional)
-      timeout                 seconds per attempt, default 10
+      timeout                 seconds per socket operation, default 10
+      attempt_deadline        total seconds one attempt may take, default 15
       attempts                tries per URL, default 3
       backoff                 seconds before the second try, doubled after, default 1
       allowed_hosts           host names that may be called (optional, default any)
@@ -182,7 +202,6 @@ class WebhookAlert(BaseAlertingPlugin):
         failure = None
         for attempt in range(1, attempts + 1):
             try:
-                self._check_url(url)
                 self._post(url, body, headers, timeout)
                 logger.info("Webhook alert sent for finding %s to %s", finding.id, label)
                 return
@@ -204,22 +223,56 @@ class WebhookAlert(BaseAlertingPlugin):
                      finding.id, label, attempts, failure)
 
     def _post(self, url, body, headers, timeout):
+        """One attempt. Reads status and headers only, and stops at a hard deadline."""
+        deadline = float(self.config.get('attempt_deadline', DEFAULT_ATTEMPT_DEADLINE))
+        # urllib3 logs the request path at DEBUG. Webhook URLs often carry a token there.
+        for name in ('urllib3', 'urllib3.connectionpool'):
+            logging.getLogger(name).setLevel(logging.WARNING)
         session = requests.Session()
         session.trust_env = False  # ignore proxy variables that would bypass the address check
         adapter = _GuardedAdapter(allow_private=self.config.get('allow_private_addresses', False))
         session.mount('http://', adapter)
         session.mount('https://', adapter)
-        try:
-            response = session.post(url, data=body, headers=headers, timeout=timeout,
-                                    allow_redirects=False)
-        finally:
+        outcome = {}
+
+        def work():
+            try:
+                self._check_url(url)
+                response = session.post(url, data=body, headers=headers, timeout=timeout,
+                                        allow_redirects=False, stream=True)
+                try:
+                    outcome['status'] = response.status_code
+                finally:
+                    response.close()  # never read the body
+            except BaseException as e:  # handed to the caller below
+                outcome['error'] = e
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        worker.join(deadline)
+        if worker.is_alive():
+            for sock in list(adapter.sockets):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            worker.join(1)
             session.close()
-        if 300 <= response.status_code < 400:
+            raise _Retryable("attempt deadline exceeded")
+        session.close()
+        if 'error' in outcome:
+            raise outcome['error']
+        status = outcome['status']
+        if 300 <= status < 400:
             raise WebhookRefused("redirect refused")
-        if response.status_code >= 500 or response.status_code == 429:
-            raise _Retryable(f"HTTP {response.status_code}")
-        if response.status_code >= 400:
-            raise WebhookRefused(f"receiver rejected the alert with HTTP {response.status_code}")
+        if status >= 500 or status == 429:
+            raise _Retryable(f"HTTP {status}")
+        if status >= 400:
+            raise WebhookRefused(f"receiver rejected the alert with HTTP {status}")
 
 
 class _Retryable(Exception):

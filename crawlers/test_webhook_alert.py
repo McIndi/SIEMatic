@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 import time
+import tracemalloc
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
@@ -12,7 +13,8 @@ from django.test import TestCase
 
 from events.models import Event
 
-from .alerting.webhook_alert import WebhookAlert
+from .alerting.webhook_alert import WebhookAlert, _BLOCKED_NETWORKS, _is_blocked_address
+import ipaddress
 from .models import Finding
 
 SECRET = "s3cr3t-value-for-tests"
@@ -21,7 +23,9 @@ SECRET = "s3cr3t-value-for-tests"
 class FakeReceiver:
     """Local HTTP server that records requests and replays scripted responses."""
 
-    def __init__(self, responses=None, delay=0):
+    def __init__(self, responses=None, delay=0, big=0, drip=False):
+        self.big = big
+        self.drip = drip
         self.requests = []
         self.responses = list(responses or [(200, {})])
         self.delay = delay
@@ -36,6 +40,22 @@ class FakeReceiver:
                     time.sleep(outer.delay)
                 status, headers = outer.responses[min(len(outer.requests), len(outer.responses)) - 1]
                 try:
+                    if outer.drip:  # endless header, one byte at a time
+                        self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                        self.wfile.flush()
+                        for _ in range(200):
+                            self.wfile.write(b"X")
+                            self.wfile.flush()
+                            time.sleep(0.2)
+                        return
+                    if outer.big:
+                        self.send_response(status)
+                        self.send_header('Content-Length', str(outer.big))
+                        self.end_headers()
+                        chunk = b"A" * 65536
+                        for _ in range(outer.big // len(chunk)):
+                            self.wfile.write(chunk)
+                        return
                     self.send_response(status)
                     for k, v in headers.items():
                         self.send_header(k, v)
@@ -243,3 +263,66 @@ class WebhookAlertTests(TestCase):
             with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR") as logs:
                 WebhookAlert(self.config(rx, secret_env="WH_SECRET_NAME_X")).send_alert(self.finding)
         self.assertNotIn("WH_SECRET_NAME_X", "\n".join(logs.output))
+
+    def test_slow_drip_receiver_stops_at_deadline(self):
+        with FakeReceiver(drip=True) as rx:
+            cfg = self.config(rx, attempts=1, attempt_deadline=1, timeout=10)
+            start = time.monotonic()
+            with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR") as logs:
+                WebhookAlert(cfg).send_alert(self.finding)
+            elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 4)
+        self.assertIn("deadline", logs.output[-1])
+
+    def test_big_body_is_not_read(self):
+        with FakeReceiver(big=200 * 1024 * 1024) as rx:
+            cfg = self.config(rx, attempts=1)
+            tracemalloc.start()
+            try:
+                start = time.monotonic()
+                WebhookAlert(cfg).send_alert(self.finding)
+                elapsed = time.monotonic() - start
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        self.assertLess(elapsed, 5)
+        self.assertLess(peak, 8 * 1024 * 1024)
+
+    def test_urllib3_and_root_logs_never_carry_path_token(self):
+        token = "TOKEN-XYZ"
+        root = logging.getLogger()
+        old = root.level
+        root.setLevel(logging.DEBUG)  # as when DEBUG is on in settings
+        records = []
+
+        class Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        handler = Grab(logging.DEBUG)
+        root.addHandler(handler)
+        try:
+            for status in (200, 429, 404, 503, 302):
+                with self.subTest(status=status):
+                    records.clear()
+                    with FakeReceiver([(status, {"Location": "http://127.0.0.1:1/x"})]) as rx:
+                        url = rx.url.replace("/hook", f"/services/{token}")
+                        cfg = self.config(rx, urls=[url], attempts=1)
+                        WebhookAlert(cfg).send_alert(self.finding)
+                    self.assertTrue(records)
+                    for r in records:
+                        blob = " ".join([r.getMessage(), repr(r.args), repr(r.exc_info)])
+                        self.assertNotIn(token, blob)
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(old)
+
+    def test_cgnat_6to4_nat64_blocked_by_explicit_networks(self):
+        for addr in ("100.64.0.1", "100.100.100.200", "100.127.255.254",
+                     "2002:7f00:1::1", "2002:0a00:1::1", "64:ff9b::7f00:1", "64:ff9b:1::1"):
+            with self.subTest(addr=addr):
+                ip = ipaddress.ip_address(addr)
+                self.assertTrue(any(ip in n for n in _BLOCKED_NETWORKS))
+                self.assertTrue(_is_blocked_address(addr))
+        self.assertFalse(_is_blocked_address("100.128.0.1"))
+        self.assertFalse(_is_blocked_address("93.184.216.34"))

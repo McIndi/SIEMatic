@@ -92,7 +92,8 @@ Then add `"webhook_alert"` to `alerting_plugins` on the crawler instance.
 | `secret_env` | none | Name of an environment variable that holds the signing secret. The secret is never stored in settings or the database. |
 | `base_url` | none | Public address of the SIEMatic web UI. Used to build the `link` field. |
 | `allowed_hosts` | any | If set, only these host names may be called. |
-| `timeout` | 10 | Seconds to wait per attempt. |
+| `timeout` | 10 | Seconds to wait on each socket operation. |
+| `attempt_deadline` | 15 | Total seconds one attempt may take. A slow receiver is cut off at this limit. |
 | `attempts` | 3 | Tries per URL. |
 | `backoff` | 1 | Seconds before the second try. Doubles on each later try. |
 | `allow_private_addresses` | `False` | Allow private, loopback and link-local destinations. |
@@ -139,6 +140,7 @@ nothing and logs an error. It does not send unsigned alerts.
   addresses are refused unless `allow_private_addresses` is set.
 - Redirects are never followed. A 3xx answer counts as a refusal.
 - Proxy environment variables are ignored.
+- Only the status and headers of the reply are read. The body is never read.
 - Timeouts, connection errors, HTTP 429 and HTTP 5xx are retried. Other 4xx
   answers and policy refusals are not.
 - Logs name the URL by its position in `urls` (for example `url #1`) and the
