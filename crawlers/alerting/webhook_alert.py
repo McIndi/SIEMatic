@@ -118,8 +118,8 @@ class WebhookAlert(BaseAlertingPlugin):
             secret = os.environ.get(secret_env)
             if not secret:
                 logger.error(
-                    "Webhook alert for finding %s not sent: environment variable %s is not set",
-                    finding.id, secret_env,
+                    "Webhook alert for finding %s not sent: signing secret is not available",
+                    finding.id,
                 )
                 return
             digest = hmac.new(secret.encode('utf-8'), body, hashlib.sha256).hexdigest()

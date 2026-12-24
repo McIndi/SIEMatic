@@ -198,3 +198,48 @@ class WebhookAlertTests(TestCase):
                     plugin.send_alert(self.finding)
         self.assertEqual(rx.requests, [])
         self.assertIn("non-public", logs.output[-1])
+
+    def test_path_token_never_in_log_records(self):
+        """Webhook URLs often carry a secret in the path. No failure mode may log it."""
+        token = "T0KEN-abc123/xyz"
+        cases = {}
+
+        def closed_port_url():
+            import socket
+            s = socket.socket()
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+            s.close()
+            return f"http://127.0.0.1:{port}/services/{token}"
+
+        with FakeReceiver(delay=0.5) as slow, FakeReceiver([(503, {})]) as five, \
+                FakeReceiver([(302, {"Location": "http://127.0.0.1:1/" + token})]) as redir, \
+                FakeReceiver() as plain:
+            cases["connection error"] = (closed_port_url(), {})
+            cases["timeout"] = (slow.url.replace("/hook", f"/services/{token}"), {"timeout": 0.1})
+            cases["5xx"] = (five.url.replace("/hook", f"/services/{token}"), {})
+            cases["redirect"] = (redir.url.replace("/hook", f"/services/{token}"), {})
+            # https to a plain HTTP server fails the TLS handshake
+            cases["bad TLS"] = (plain.url.replace("http://", "https://").replace("/hook", f"/services/{token}"), {})
+            cases["policy refusal"] = (f"https://10.0.0.1/services/{token}", {"allow_private_addresses": False})
+            for label, (url, extra) in cases.items():
+                with self.subTest(case=label):
+                    cfg = {"urls": [url], "allow_private_addresses": True, "allow_insecure_http": True,
+                           "backoff": 0, "timeout": 2}
+                    cfg.update(extra)
+                    with self.assertLogs("crawlers.alerting.webhook_alert", logging.DEBUG) as logs:
+                        WebhookAlert(cfg).send_alert(self.finding)
+                    for record in logs.records:
+                        blob = " ".join([record.getMessage(), str(record.msg), repr(record.args),
+                                         repr(record.exc_info), str(record.exc_text)])
+                        self.assertNotIn("T0KEN", blob)
+                        self.assertNotIn("xyz", blob)
+                        self.assertIsNone(record.exc_info)
+            time.sleep(1.6)
+
+    def test_missing_secret_log_has_no_variable_name_or_value(self):
+        env = {k: v for k, v in os.environ.items() if k != "WH_SECRET_NAME_X"}
+        with mock.patch.dict(os.environ, env, clear=True), FakeReceiver() as rx:
+            with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR") as logs:
+                WebhookAlert(self.config(rx, secret_env="WH_SECRET_NAME_X")).send_alert(self.finding)
+        self.assertNotIn("WH_SECRET_NAME_X", "\n".join(logs.output))
