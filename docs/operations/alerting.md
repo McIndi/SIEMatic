@@ -135,9 +135,18 @@ nothing and logs an error. It does not send unsigned alerts.
 ### Destination limits
 
 - Only `https://` is allowed, unless `allow_insecure_http` is set.
-- SIEMatic checks every address a host name resolves to, and the address it
-  actually connects to. Private, loopback, link-local, multicast and reserved
-  addresses are refused unless `allow_private_addresses` is set.
+- SIEMatic resolves the host name once and checks every address in the answer.
+  It then connects to the first checked address only, and keeps the original
+  name for the `Host` header and the TLS check. A name that changes its answer
+  later cannot redirect the connection. Private, loopback, link-local,
+  multicast and reserved addresses are refused, as are carrier-grade NAT
+  (`100.64.0.0/10`), 6to4, NAT64 and the Azure platform address
+  `168.63.129.16`, unless `allow_private_addresses` is set.
+- URLs with user information (`user@host`), spaces, backslashes or an invalid
+  port are refused.
+- An attempt that reaches `attempt_deadline` is cancelled. It cannot connect or
+  send after that point, and its socket is shut down, so a retry never
+  delivers a second copy.
 - Redirects are never followed. A 3xx answer counts as a refusal.
 - Proxy environment variables are ignored.
 - Only the status and headers of the reply are read. The body is never read.
@@ -145,7 +154,8 @@ nothing and logs an error. It does not send unsigned alerts.
   answers and policy refusals are not.
 - Logs name the URL by its position in `urls` (for example `url #1`) and the
   class of the failure (`ReadTimeout`, `HTTP 503`). They never contain the URL,
-  the secret or the payload.
+  the secret or the payload. A log filter also drops any record from the HTTP
+  libraries that contains the path or query of a URL in use.
 
 ### Example receiver
 

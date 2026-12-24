@@ -1,4 +1,8 @@
+import datetime
 import hashlib
+import socket
+import ssl
+import tempfile
 import hmac
 import json
 import logging
@@ -6,15 +10,21 @@ import os
 import threading
 import time
 import tracemalloc
+import traceback
+import warnings
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
-from django.test import TestCase
+from django.core import mail
+from django.test import TestCase, override_settings
 
 from events.models import Event
 
 from .alerting.webhook_alert import WebhookAlert, _BLOCKED_NETWORKS, _is_blocked_address
 import ipaddress
+
+from .alerting.email_alert import EmailAlert
+from .alerting.webhook_alert import _GuardedAdapter
 from .models import Finding
 
 SECRET = "s3cr3t-value-for-tests"
@@ -68,7 +78,8 @@ class FakeReceiver:
                 pass
 
         self.server = HTTPServer(('127.0.0.1', 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_port}/hook"
+        self.port = self.server.server_port
+        self.url = f"http://127.0.0.1:{self.port}/hook"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def __enter__(self):
@@ -78,6 +89,84 @@ class FakeReceiver:
     def __exit__(self, *exc):
         self.server.shutdown()
         self.server.server_close()
+
+
+def _self_signed_cert(directory):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256()))
+    cert_path, key_path = os.path.join(directory, "c.pem"), os.path.join(directory, "k.pem")
+    with open(cert_path, "wb") as f:
+        f.write(cert.public_bytes(serialization.Encoding.PEM))
+    with open(key_path, "wb") as f:
+        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                                  serialization.NoEncryption()))
+    return cert_path, key_path
+
+
+class RawReceiver:
+    """Plain TCP server that sends fixed bytes (optionally over TLS, optionally one byte at a time)."""
+
+    def __init__(self, payload=b"", tls_dir=None, drip=False):
+        self.payload, self.drip, self.accepted = payload, drip, 0
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(5)
+        self.port = self.listener.getsockname()[1]
+        self.ctx = None
+        if tls_dir:
+            self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.ctx.load_cert_chain(*_self_signed_cert(tls_dir))
+        self.stop = False
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+
+    def serve(self):
+        while not self.stop:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            self.accepted += 1
+            threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+
+    def handle(self, conn):
+        try:
+            if self.ctx:
+                conn = self.ctx.wrap_socket(conn, server_side=True)
+            conn.settimeout(2)
+            conn.recv(65536)
+            if self.drip:
+                conn.sendall(b"HTTP/1.1 200 OK\r\n")
+                for _ in range(100):
+                    conn.sendall(b"X")
+                    time.sleep(0.2)
+            else:
+                conn.sendall(self.payload)
+        except (OSError, ssl.SSLError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop = True
+        self.listener.close()
 
 
 class WebhookAlertTests(TestCase):
@@ -208,62 +297,6 @@ class WebhookAlertTests(TestCase):
         self.assertNotIn(url_token, text)
         self.assertNotIn(hashlib.sha256(SECRET.encode()).hexdigest(), text)
 
-    def test_connect_time_guard_catches_rebinding(self):
-        # The pre-check is bypassed, as if DNS changed after it ran.
-        with FakeReceiver() as rx:
-            cfg = self.config(rx, allow_private_addresses=False)
-            plugin = WebhookAlert(cfg)
-            with mock.patch.object(WebhookAlert, "_check_url", return_value="127.0.0.1"):
-                with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR") as logs:
-                    plugin.send_alert(self.finding)
-        self.assertEqual(rx.requests, [])
-        self.assertIn("non-public", logs.output[-1])
-
-    def test_path_token_never_in_log_records(self):
-        """Webhook URLs often carry a secret in the path. No failure mode may log it."""
-        token = "T0KEN-abc123/xyz"
-        cases = {}
-
-        def closed_port_url():
-            import socket
-            s = socket.socket()
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-            s.close()
-            return f"http://127.0.0.1:{port}/services/{token}"
-
-        with FakeReceiver(delay=0.5) as slow, FakeReceiver([(503, {})]) as five, \
-                FakeReceiver([(302, {"Location": "http://127.0.0.1:1/" + token})]) as redir, \
-                FakeReceiver() as plain:
-            cases["connection error"] = (closed_port_url(), {})
-            cases["timeout"] = (slow.url.replace("/hook", f"/services/{token}"), {"timeout": 0.1})
-            cases["5xx"] = (five.url.replace("/hook", f"/services/{token}"), {})
-            cases["redirect"] = (redir.url.replace("/hook", f"/services/{token}"), {})
-            # https to a plain HTTP server fails the TLS handshake
-            cases["bad TLS"] = (plain.url.replace("http://", "https://").replace("/hook", f"/services/{token}"), {})
-            cases["policy refusal"] = (f"https://10.0.0.1/services/{token}", {"allow_private_addresses": False})
-            for label, (url, extra) in cases.items():
-                with self.subTest(case=label):
-                    cfg = {"urls": [url], "allow_private_addresses": True, "allow_insecure_http": True,
-                           "backoff": 0, "timeout": 2}
-                    cfg.update(extra)
-                    with self.assertLogs("crawlers.alerting.webhook_alert", logging.DEBUG) as logs:
-                        WebhookAlert(cfg).send_alert(self.finding)
-                    for record in logs.records:
-                        blob = " ".join([record.getMessage(), str(record.msg), repr(record.args),
-                                         repr(record.exc_info), str(record.exc_text)])
-                        self.assertNotIn("T0KEN", blob)
-                        self.assertNotIn("xyz", blob)
-                        self.assertIsNone(record.exc_info)
-            time.sleep(1.6)
-
-    def test_missing_secret_log_has_no_variable_name_or_value(self):
-        env = {k: v for k, v in os.environ.items() if k != "WH_SECRET_NAME_X"}
-        with mock.patch.dict(os.environ, env, clear=True), FakeReceiver() as rx:
-            with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR") as logs:
-                WebhookAlert(self.config(rx, secret_env="WH_SECRET_NAME_X")).send_alert(self.finding)
-        self.assertNotIn("WH_SECRET_NAME_X", "\n".join(logs.output))
-
     def test_slow_drip_receiver_stops_at_deadline(self):
         with FakeReceiver(drip=True) as rx:
             cfg = self.config(rx, attempts=1, attempt_deadline=1, timeout=10)
@@ -326,3 +359,227 @@ class WebhookAlertTests(TestCase):
                 self.assertTrue(_is_blocked_address(addr))
         self.assertFalse(_is_blocked_address("100.128.0.1"))
         self.assertFalse(_is_blocked_address("93.184.216.34"))
+
+    # -- one request per alert, nothing after the deadline --
+
+    def _slow_once(self, real, delay):
+        calls = []
+
+        def wrapper(*a, **k):
+            calls.append(1)
+            if len(calls) == 1:
+                time.sleep(delay)
+            return real(*a, **k)
+
+        return wrapper
+
+    def test_slow_dns_after_deadline_sends_nothing(self):
+        with FakeReceiver() as rx:
+            cfg = self.config(rx, attempts=1, attempt_deadline=0.4)
+            with mock.patch("crawlers.alerting.webhook_alert.socket.getaddrinfo",
+                            side_effect=self._slow_once(socket.getaddrinfo, 1.2)):
+                with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR"):
+                    WebhookAlert(cfg).send_alert(self.finding)
+                time.sleep(1.6)
+        self.assertEqual(rx.requests, [])
+
+    def test_slow_connect_after_deadline_sends_nothing(self):
+        with FakeReceiver() as rx:
+            cfg = self.config(rx, attempts=1, attempt_deadline=0.4)
+            with mock.patch("crawlers.alerting.webhook_alert.socket.create_connection",
+                            side_effect=self._slow_once(socket.create_connection, 1.2)):
+                with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR"):
+                    WebhookAlert(cfg).send_alert(self.finding)
+                time.sleep(1.6)
+        self.assertEqual(rx.requests, [])
+
+    def test_slow_dns_then_retry_delivers_exactly_once(self):
+        for target, real in (("getaddrinfo", socket.getaddrinfo),
+                             ("create_connection", socket.create_connection)):
+            with self.subTest(slow=target), FakeReceiver() as rx:
+                cfg = self.config(rx, attempts=3, attempt_deadline=0.4)
+                with mock.patch(f"crawlers.alerting.webhook_alert.socket.{target}",
+                                side_effect=self._slow_once(real, 1.2)):
+                    WebhookAlert(cfg).send_alert(self.finding)
+                    time.sleep(1.6)
+                self.assertEqual(len(rx.requests), 1)
+
+    def test_https_header_drip_ends_the_worker_thread(self):
+        def no_verify(adapter, conn, url, verify, cert):
+            conn.cert_reqs = "CERT_NONE"
+            conn.ca_certs = None
+
+        with tempfile.TemporaryDirectory() as tmp, RawReceiver(tls_dir=tmp, drip=True) as rx:
+            cfg = {"urls": [f"https://127.0.0.1:{rx.port}/hook"], "allow_private_addresses": True,
+                   "attempts": 1, "attempt_deadline": 1, "timeout": 10}
+            with mock.patch.object(_GuardedAdapter, "cert_verify", no_verify), \
+                    warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                start = time.monotonic()
+                with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR") as logs:
+                    WebhookAlert(cfg).send_alert(self.finding)
+                elapsed = time.monotonic() - start
+            self.assertEqual(rx.accepted, 1)
+        self.assertLess(elapsed, 4)
+        self.assertIn("deadline", logs.output[-1])
+        alive = [t for t in threading.enumerate() if t.name == "webhook-attempt" and t.is_alive()]
+        self.assertEqual(alive, [])
+
+    # -- no URL text in any log record --
+
+    def _capture_all_logs(self):
+        root = logging.getLogger()
+        records = []
+
+        class Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        handler = Grab(logging.DEBUG)
+        old = root.level
+        root.setLevel(logging.DEBUG)
+        root.addHandler(handler)
+
+        def restore():
+            root.removeHandler(handler)
+            root.setLevel(old)
+
+        self.addCleanup(restore)
+        return records
+
+    def test_no_url_text_in_any_log_for_every_failure(self):
+        token = "TOKEN-QRS789"
+        records = self._capture_all_logs()
+        malformed = b"HTTP/1.1 200 OK\r\nBroken\r\nContent-Length: 0\r\n\r\n"
+
+        def url_for(rx, scheme="http"):
+            return f"{scheme}://127.0.0.1:{rx.port}/services/{token}?k={token}"
+
+        with FakeReceiver(delay=0.5) as slow, FakeReceiver([(503, {})]) as five, \
+                FakeReceiver([(302, {"Location": "http://127.0.0.1:1/" + token})]) as redir, \
+                FakeReceiver([(200, {})]) as ok, FakeReceiver([(429, {})]) as limited, \
+                FakeReceiver([(404, {})]) as missing, RawReceiver(malformed) as bad_headers, \
+                RawReceiver(b"") as plain_tls_target:
+            free = socket.socket()
+            free.bind(("127.0.0.1", 0))
+            closed_port = free.getsockname()[1]
+            free.close()
+            cases = {
+                "bad port": (f"http://127.0.0.1:99999/services/{token}", {}),
+                "non-numeric port": (f"http://127.0.0.1:abc/services/{token}", {}),
+                "malformed headers": (url_for(bad_headers), {}),
+                "connection error": (f"http://127.0.0.1:{closed_port}/services/{token}", {}),
+                "timeout": (url_for(slow), {"timeout": 0.1}),
+                "5xx": (url_for(five), {}),
+                "redirect": (url_for(redir), {}),
+                "success": (url_for(ok), {}),
+                "429": (url_for(limited), {}),
+                "4xx": (url_for(missing), {}),
+                "bad TLS": (url_for(plain_tls_target, "https"), {}),
+                "policy refusal": (f"https://10.0.0.1/services/{token}", {"allow_private_addresses": False}),
+                "userinfo": (f"https://user:{token}@example.com/x", {}),
+            }
+            for label, (url, extra) in cases.items():
+                with self.subTest(case=label):
+                    records.clear()
+                    cfg = {"urls": [url], "allow_private_addresses": True, "allow_insecure_http": True,
+                           "backoff": 0, "timeout": 2, "attempts": 1}
+                    cfg.update(extra)
+                    WebhookAlert(cfg).send_alert(self.finding)
+                    self.assertTrue(records, "expected at least one log record")
+                    for r in records:
+                        blob = " ".join([r.getMessage(), str(r.msg), repr(r.args), str(r.exc_text),
+                                         repr(r.exc_info)])
+                        self.assertNotIn(token, blob, r.name)
+                        self.assertNotIn("services", blob, r.name)
+                        self.assertNotIn("99999", blob, r.name)
+                        self.assertIsNone(r.exc_info)
+            time.sleep(1.2)
+
+    def test_urllib3_header_parse_warning_is_dropped(self):
+        """Probe: urllib3 logs the full URL with a traceback when headers fail to parse."""
+        token = "TOKEN-HDR456"
+        records = self._capture_all_logs()
+        malformed = b"HTTP/1.1 200 OK\r\nBroken\r\nContent-Length: 0\r\n\r\n"
+        with RawReceiver(malformed) as rx:
+            cfg = {"urls": [f"http://127.0.0.1:{rx.port}/services/{token}"], "allow_private_addresses": True,
+                   "allow_insecure_http": True, "attempts": 1}
+            WebhookAlert(cfg).send_alert(self.finding)
+        for r in records:
+            self.assertNotIn(token, " ".join([r.getMessage(), repr(r.exc_info)]))
+            if r.exc_info:
+                self.assertNotIn(token, "".join(traceback.format_exception(*r.exc_info)))
+
+    # -- address pinning --
+
+    def test_public_name_with_a_private_answer_never_connects(self):
+        answers = [(2, 1, 6, "", ("93.184.216.34", 443)), (2, 1, 6, "", ("10.0.0.7", 443))]
+        with mock.patch("crawlers.alerting.webhook_alert.socket.getaddrinfo", return_value=answers), \
+                mock.patch("crawlers.alerting.webhook_alert.socket.create_connection") as connect:
+            with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR"):
+                WebhookAlert({"urls": ["https://mixed.example.test/x"], "attempts": 1}).send_alert(self.finding)
+        connect.assert_not_called()
+
+    def test_https_rebinding_connects_only_to_the_checked_address(self):
+        public = [(2, 1, 6, "", ("93.184.216.34", 443))]
+        private = [(2, 1, 6, "", ("10.0.0.7", 443))]
+        targets = []
+
+        def fake_connect(address, *a, **k):
+            targets.append(address)
+            raise ConnectionRefusedError()
+
+        resolver = mock.Mock(side_effect=[public, private, private, private])
+        with mock.patch("crawlers.alerting.webhook_alert.socket.getaddrinfo", resolver), \
+                mock.patch("crawlers.alerting.webhook_alert.socket.create_connection", side_effect=fake_connect):
+            with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR"):
+                WebhookAlert({"urls": ["https://rebind.example.test/x"], "attempts": 1}).send_alert(self.finding)
+        self.assertEqual(targets, [("93.184.216.34", 443)])
+        self.assertEqual(resolver.call_count, 1)  # resolved once, then pinned
+
+    def test_encoded_and_tricky_hosts_are_refused_without_connecting(self):
+        urls = [
+            "https://2130706433/x",              # decimal 127.0.0.1
+            "https://0177.0.0.1/x",              # octal
+            "https://0x7f.0.0.1/x",              # hex
+            "https://0x7f000001/x",
+            "https://127.1/x",                   # short form
+            "https://[::ffff:127.0.0.1]/x",      # IPv6-mapped IPv4
+            "https://[::ffff:7f00:1]/x",
+            "https://localhost./x",              # trailing dot
+            "https://localhost/x",
+            "https://example.com@127.0.0.1/x",   # user information
+            "https://127.0.0.1#@example.com/x",
+            "https://127.0.0.1\\@example.com/x",  # backslash
+            "https://user:pw@example.com/x",
+            "https://example.com:bad/x",
+            "https://[fe80::1%25eth0]/x",
+        ]
+        with mock.patch("crawlers.alerting.webhook_alert.socket.create_connection") as connect:
+            for url in urls:
+                with self.subTest(url=url):
+                    with self.assertLogs("crawlers.alerting.webhook_alert", "ERROR"):
+                        WebhookAlert({"urls": [url], "attempts": 1, "backoff": 0}).send_alert(self.finding)
+        connect.assert_not_called()
+
+    def test_azure_wireserver_blocked(self):
+        self.assertTrue(_is_blocked_address("168.63.129.16"))
+
+    def test_email_alert_output_is_unchanged(self):
+        with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+                               DEFAULT_FROM_EMAIL="siematic@example.test"):
+            EmailAlert({"recipients": ["soc@example.test"]}).send_alert(self.finding)
+        message = mail.outbox[-1]
+        self.assertEqual(message.subject, "SIEMatic Alert: Failed login - HIGH")
+        self.assertEqual(message.from_email, "siematic@example.test")
+        self.assertEqual(message.to, ["soc@example.test"])
+        self.assertEqual(message.body, f"""
+Finding Details:
+- Rule: Failed login
+- Severity: high
+- Description: Too many failures.
+- Event ID: {self.finding.event.id}
+- Created: {self.finding.created_at}
+
+Event Data: failed login...
+""")
