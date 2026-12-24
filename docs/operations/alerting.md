@@ -145,8 +145,13 @@ nothing and logs an error. It does not send unsigned alerts.
 - URLs with user information (`user@host`), spaces, backslashes or an invalid
   port are refused.
 - An attempt that reaches `attempt_deadline` is cancelled. It cannot connect or
-  send after that point, and its socket is shut down, so a retry never
-  delivers a second copy.
+  send after that point, and its open sockets are shut down. Cancelling does
+  not interrupt a stalled TLS handshake: the attempt waits for the socket
+  `timeout` and then ends with no request sent.
+- An attempt that already sent the body and then times out waiting for the
+  reply is retried, so a receiver can get the same alert more than once. Treat
+  repeats as possible. Deduplicate on `finding_id` in the body (the same value
+  ends the `link` URL).
 - Redirects are never followed. A 3xx answer counts as a refusal.
 - Proxy environment variables are ignored.
 - Only the status and headers of the reply are read. The body is never read.

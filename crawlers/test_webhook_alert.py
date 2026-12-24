@@ -554,6 +554,13 @@ class WebhookAlertTests(TestCase):
             "https://user:pw@example.com/x",
             "https://example.com:bad/x",
             "https://[fe80::1%25eth0]/x",
+            "https://%31%32%37.0.0.1/x",         # percent-encoded digits
+            "https://127%2e0%2e0%2e1/x",         # percent-encoded dots
+            "https://%6c%6f%63%61%6c%68%6f%73%74/x",
+            "https://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54/x",  # fullwidth "localhost"
+            "https://127\u30020\u30020\u30021/x",   # ideographic full stops
+            "https://localhost\u3002/x",
+            "https://\u2460\u2461\u2462.0.0.1/x",   # circled digits
         ]
         with mock.patch("crawlers.alerting.webhook_alert.socket.create_connection") as connect:
             for url in urls:
