@@ -81,11 +81,20 @@ CRAWLER_CONFIGS = {
 
 ALERTING_PLUGINS = [
     'crawlers.alerting.email_alert.EmailAlert',
+    'crawlers.alerting.webhook_alert.WebhookAlert',
 ]
 
 ALERTING_CONFIGS = {
     'email_alert': {
         'recipients': ['admin@example.com'],  # List of email addresses
         'from_email': DEFAULT_FROM_EMAIL,  # Optional, defaults to DEFAULT_FROM_EMAIL
+    },
+    # Sends nothing until 'urls' is filled in and a crawler lists 'webhook_alert'.
+    'webhook_alert': {
+        'urls': [],  # e.g. ['https://soar.example.com/hooks/siematic']
+        # 'secret_env': 'SIEMATIC_WEBHOOK_SECRET',  # env var holding the HMAC key
+        # 'base_url': 'https://siematic.example.com',  # for the finding link
+        # 'allowed_hosts': ['soar.example.com'],
+        # 'timeout': 10,
     },
 }
