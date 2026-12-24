@@ -1,6 +1,7 @@
 import inspect
 import logging
 import time
+import uuid
 from itertools import chain
 from types import GeneratorType
 from django.conf import settings
@@ -11,6 +12,26 @@ from datetime import datetime, date
 import re
 
 logger = logging.getLogger(__name__)
+
+GENERIC_SEARCH_ERROR = 'The search could not be run.'
+
+
+def log_search_failure(operation, exc, user=None, **ids):
+    """Log a failed search without its text and return a correlation id.
+
+    The exception message and the query can hold user input or expanded
+    arguments, so they stay out of the ERROR record. The traceback goes to
+    DEBUG only. The id is logged, not sent to the client.
+    """
+    correlation_id = uuid.uuid4().hex[:12]
+    user_id = getattr(user, 'pk', None)
+    fields = ' '.join(f'{key}={value}' for key, value in ids.items())
+    logger.error(
+        'search failed operation=%s correlation_id=%s user_id=%s %s exception=%s',
+        operation, correlation_id, user_id, fields, type(exc).__name__,
+    )
+    logger.debug('search failure traceback correlation_id=%s', correlation_id, exc_info=exc)
+    return correlation_id
 
 DEFAULT_SUMMARY_DATE_FORMATS = (
     '%Y-%m-%d',
