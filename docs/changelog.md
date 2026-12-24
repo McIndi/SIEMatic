@@ -6,6 +6,12 @@ title: Changelog
 
 ## Unreleased
 
+- Added a webhook alert plugin (`crawlers.alerting.webhook_alert.WebhookAlert`)
+  that POSTs findings as JSON to ticketing or SOAR tools. It supports an
+  HMAC-SHA256 signature with the secret read from an environment variable, a
+  timeout, three tries with backoff, and a host allow-list. It allows only
+  https, refuses private, loopback and link-local addresses unless you allow
+  them, and does not follow redirects. Email alerts are unchanged.
 - Changed agent plugin restarts to retry forever by default, with an
   exponential backoff (`restart_backoff`, `restart_backoff_max`) and a reset
   after a stable run (`restart_reset_after`). Before, a plugin that failed 3
