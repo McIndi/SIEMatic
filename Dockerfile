@@ -28,6 +28,8 @@ RUN python manage.py collectstatic --no-input --settings SIEMatic.settings.web
 FROM python:3.14.0-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN useradd -m appuser
+# psycopg-pool is LGPL-3.0, which refers to the GPL-3.0 text. Ship both.
+COPY licenses/LGPL-3.0.txt licenses/GPL-3.0.txt /usr/share/licenses/siematic/
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"

@@ -48,6 +48,11 @@ class DaphneCommandTests(SimpleTestCase):
             '1048576',
         )
 
+    def test_verbosity_stays_below_asyncio_debug(self):
+        command = build_daphne_command(sys.executable, '127.0.0.1', '5001')
+
+        self.assertLess(int(command[command.index('-v') + 1]), 3)
+
     def test_tls_endpoint_uses_certificate_and_key(self):
         with tempfile.TemporaryDirectory() as directory:
             cert = Path(directory) / 'indexer.crt'
