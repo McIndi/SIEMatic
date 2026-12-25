@@ -1,9 +1,10 @@
+import multiprocessing
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.core import mail
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -13,6 +14,8 @@ from .forms import FindingTriageForm
 from .models import Finding
 from .alerting.email_alert import EmailAlert
 from .plugins.always_finding_crawler import AlwaysFindingCrawler
+from .management.commands.run_crawlers import dotted_path, run_scheduled_plugin
+from .plugins.base import BaseCrawlerPlugin
 from .plugins.data_retention_crawler import DataRetentionCrawler
 from .plugins.failed_login_crawler import FailedLoginCrawler
 from SIEMatic.settings import crawler as crawler_settings
@@ -391,3 +394,25 @@ class DefaultCrawlerConfigTests(TestCase):
         matched = set(Finding.objects.values_list('event_id', flat=True))
         self.assertEqual(matched, {keycloak.pk, text.pk})
         self.assertNotIn(other.pk, matched)
+
+
+class NoopCrawler(BaseCrawlerPlugin):
+    """Importing this module needs Django's app registry, like a real plugin."""
+
+    def run(self):
+        pass
+
+
+class CrawlerProcessStartTests(SimpleTestCase):
+    def test_scheduled_plugin_starts_in_a_spawned_process(self):
+        # Python 3.14 starts children with forkserver, and Windows uses spawn. Passing the plugin class
+        # made the child import its module before django.setup(), which broke
+        # every plugin that imports models, such as the retention crawler.
+        context = multiprocessing.get_context('spawn')
+        child = context.Process(
+            target=run_scheduled_plugin,
+            args=(dotted_path(NoopCrawler), {'name': 'noop'}),
+        )
+        child.start()
+        child.join(60)
+        self.assertEqual(child.exitcode, 0)

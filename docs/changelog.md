@@ -6,6 +6,10 @@ title: Changelog
 
 ## Unreleased
 
+- Fixed the crawler service so scheduled and daemon plugins start on Python 3.14.
+  Child processes import the plugin after Django starts. Before, every run of the
+  data retention crawler failed with `AppRegistryNotReady`, so no events were
+  deleted.
 - Fixed the default 30-day retention rule so it also deletes `network_security`,
   `host_security_posture`, `agents` and any index you add. It now uses a deny
   list for the indexes that have shorter rules instead of an allow list.
