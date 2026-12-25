@@ -1,5 +1,7 @@
 """Tests for agent transport configuration."""
 
+import asyncio
+import logging
 import tempfile
 import socket
 import json
@@ -30,8 +32,14 @@ from agent.plugins.base import (
     fetch_checkpoints,
 )
 from agent.plugins.plugin_process_manager import (
+    LOGIN_TIMEOUT,
     PluginProcessManager,
+    RECONNECT_BACKOFF,
+    RECONNECT_BACKOFF_MAX,
+    _backoff_settings,
+    authenticate,
     config_log_summary,
+    get_session_cookie,
     get_indexer_transport,
     reconnect_delay,
     restart_limit_from_config,
@@ -643,6 +651,12 @@ class ReconnectStormTests(SimpleTestCase):
         return sorted(connected)
 
     def test_a_fleet_reconnects_after_an_outage_within_a_bounded_time(self):
+        # The test scales time down, so it lowers the production floor.
+        floor = patch(
+            'agent.plugins.plugin_process_manager.RECONNECT_BACKOFF_FLOOR', 0.01,
+        )
+        floor.start()
+        self.addCleanup(floor.stop)
         connected = self._run_fleet({
             'tls': False,
             'reconnect_backoff': 0.05,
@@ -652,6 +666,155 @@ class ReconnectStormTests(SimpleTestCase):
         self.assertEqual(len(connected), self.SENDERS)
         # Serving every login takes 120 * 10 ms = 1.2 s after the outage.
         self.assertLess(connected[-1], 8.0)
+
+
+class BackoffSettingsTests(SimpleTestCase):
+    def test_bad_values_fall_back_to_the_defaults(self):
+        for bad in (0, -1, -0.0, float('nan'), float('inf'), -float('inf'), 'x', None, 0.1):
+            with self.subTest(bad=bad):
+                with self.assertLogs(
+                    'agent.plugins.plugin_process_manager', level='WARNING',
+                ) as logs:
+                    base, cap = _backoff_settings({
+                        'reconnect_backoff': bad,
+                        'reconnect_backoff_max': bad,
+                    })
+                self.assertEqual(base, RECONNECT_BACKOFF)
+                self.assertEqual(cap, RECONNECT_BACKOFF_MAX)
+                self.assertGreaterEqual(len(logs.records), 1)
+
+    def test_huge_values_are_lowered_and_the_cap_never_undercuts_the_base(self):
+        base, cap = _backoff_settings({
+            'reconnect_backoff': 1e30, 'reconnect_backoff_max': 1e300,
+        })
+        self.assertEqual((base, cap), (3600.0, 3600.0))
+        base, cap = _backoff_settings({
+            'reconnect_backoff': 10, 'reconnect_backoff_max': 5,
+        })
+        self.assertEqual((base, cap), (10.0, RECONNECT_BACKOFF_MAX))
+
+    def test_a_spinning_or_negative_setting_cannot_end_or_spin_the_sender(self):
+        for bad in (0, -5, float('nan')):
+            with self.subTest(bad=bad):
+                waits = []
+
+                async def sleep(seconds):
+                    waits.append(seconds)
+                    if len(waits) >= 5:
+                        raise _StopSender()
+
+                with patch(
+                    'agent.plugins.plugin_process_manager.get_session_cookie',
+                    return_value=None,
+                ), patch('agent.plugins.plugin_process_manager.asyncio.sleep', sleep):
+                    with self.assertRaises(_StopSender):
+                        sender_process(
+                            Queue(),
+                            {'tls': False, 'reconnect_backoff': bad,
+                             'reconnect_backoff_max': bad},
+                            {'username': 'a', 'password': 'b'},
+                        )
+                self.assertTrue(all(w >= 0.5 for w in waits), waits)
+
+    def test_an_unexpected_login_error_does_not_end_the_sender(self):
+        waits = []
+
+        async def sleep(seconds):
+            waits.append(seconds)
+            if len(waits) >= 3:
+                raise _StopSender()
+
+        with patch(
+            'agent.plugins.plugin_process_manager.get_session_cookie',
+            side_effect=ValueError('boom'),
+        ), patch('agent.plugins.plugin_process_manager.asyncio.sleep', sleep):
+            with self.assertRaises(_StopSender):
+                sender_process(
+                    Queue(), {'tls': False}, {'username': 'a', 'password': 'b'},
+                )
+        self.assertEqual(len(waits), 3)
+
+
+class LoginRequestTests(SimpleTestCase):
+    def _session(self, post_error=None):
+        session = Mock()
+        session.__enter__ = Mock(return_value=session)
+        session.__exit__ = Mock(return_value=False)
+        session.get.return_value = Mock(text='', status_code=200)
+        session.cookies.get.side_effect = lambda name: {
+            'csrftoken': 'tok', 'sessionid': 'sid',
+        }.get(name)
+        if post_error:
+            session.post.side_effect = post_error
+        else:
+            session.post.return_value = Mock(status_code=302)
+        return session
+
+    def test_both_login_requests_use_the_timeout(self):
+        session = self._session()
+        with patch(
+            'agent.plugins.plugin_process_manager.requests.Session',
+            return_value=session,
+        ):
+            get_session_cookie({'tls': False}, {'username': 'a', 'password': 'b'})
+
+        self.assertEqual(session.get.call_args.kwargs['timeout'], LOGIN_TIMEOUT)
+        self.assertEqual(session.post.call_args.kwargs['timeout'], LOGIN_TIMEOUT)
+
+    def test_a_failed_login_does_not_log_the_password_or_body(self):
+        import requests
+
+        secret = 'hunter2-not-a-real-password'
+        session = self._session(post_error=requests.Timeout('read timed out'))
+        with patch(
+            'agent.plugins.plugin_process_manager.requests.Session',
+            return_value=session,
+        ), self.assertLogs(
+            'agent.plugins.plugin_process_manager', level='DEBUG',
+        ) as logs:
+            result = asyncio.run(authenticate(
+                {'tls': False}, {'username': 'alice', 'password': secret},
+                max_retries=1,
+            ))
+
+        self.assertIsNone(result)
+        text = '\n'.join(
+            logging.Formatter().format(record) for record in logs.records
+        )
+        self.assertNotIn(secret, text)
+        self.assertNotIn('csrfmiddlewaretoken', text)
+
+
+class SenderShutdownTests(SimpleTestCase):
+    def _manager(self, proc):
+        manager = PluginProcessManager('x:Y', {}, indexer_cfg={})
+        manager.sender_proc = proc
+        return manager
+
+    def test_stop_terminates_then_joins_the_sender(self):
+        proc = Mock()
+        proc.is_alive.side_effect = [True, False]
+        self._manager(proc).stop()
+
+        proc.terminate.assert_called_once()
+        proc.join.assert_called()
+        proc.kill.assert_not_called()
+
+    def test_stop_kills_and_joins_a_sender_that_ignores_terminate(self):
+        proc = Mock()
+        proc.is_alive.return_value = True
+        self._manager(proc).stop()
+
+        proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()
+        self.assertEqual(proc.join.call_count, 2)
+
+    def test_stop_reaps_a_sender_that_already_exited(self):
+        proc = Mock()
+        proc.is_alive.return_value = False
+        self._manager(proc).stop()
+
+        proc.join.assert_called_once()
 
 
 class _FakeProcess:

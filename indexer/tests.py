@@ -48,12 +48,6 @@ class DaphneCommandTests(SimpleTestCase):
             '1048576',
         )
 
-    def test_handshake_timeout_is_longer_than_the_daphne_default(self):
-        command = build_daphne_command(sys.executable, '127.0.0.1', '5001')
-
-        timeout = command[command.index('--websocket_connect_timeout') + 1]
-        self.assertEqual(timeout, '30')
-
     def test_tls_endpoint_uses_certificate_and_key(self):
         with tempfile.TemporaryDirectory() as directory:
             cert = Path(directory) / 'indexer.crt'

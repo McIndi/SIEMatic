@@ -13,6 +13,7 @@ import ssl
 import websockets
 import asyncio
 import json
+import math
 import random
 import requests
 from pathlib import Path
@@ -98,11 +99,47 @@ def reconnect_delay(failures, base=RECONNECT_BACKOFF, cap=RECONNECT_BACKOFF_MAX)
     return random.uniform(ceiling / 2, ceiling)
 
 
+RECONNECT_BACKOFF_FLOOR = 0.5
+RECONNECT_BACKOFF_CEILING = 3600.0
+
+
+def _backoff_value(indexer_cfg, key, default, floor):
+    """
+    Return a back-off setting as a finite float in [floor, ceiling].
+
+    A zero would make the sender spin, a negative number or NaN would make
+    asyncio.sleep raise, and an infinity would stop it for good. Any such
+    value falls back to the default with one warning. A value above the
+    ceiling is lowered to it.
+    """
+    raw = indexer_cfg.get(key, default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = math.nan
+    if not math.isfinite(value) or value < floor:
+        logger.warning(
+            "Ignoring %s: it must be a number of at least %s seconds. "
+            "Using %s.", key, floor, default,
+        )
+        return default
+    if value > RECONNECT_BACKOFF_CEILING:
+        logger.warning(
+            "Lowering %s to the maximum of %s seconds.",
+            key, RECONNECT_BACKOFF_CEILING,
+        )
+        return RECONNECT_BACKOFF_CEILING
+    return value
+
+
 def _backoff_settings(indexer_cfg):
-    return (
-        float(indexer_cfg.get('reconnect_backoff', RECONNECT_BACKOFF)),
-        float(indexer_cfg.get('reconnect_backoff_max', RECONNECT_BACKOFF_MAX)),
+    base = _backoff_value(
+        indexer_cfg, 'reconnect_backoff', RECONNECT_BACKOFF, RECONNECT_BACKOFF_FLOOR,
     )
+    cap = _backoff_value(
+        indexer_cfg, 'reconnect_backoff_max', RECONNECT_BACKOFF_MAX, base,
+    )
+    return base, cap
 
 
 def get_session_cookie(indexer_cfg, credentials):
@@ -247,7 +284,13 @@ def sender_process(event_queue, indexer_cfg, credentials=None, ack_queue=None):
         backoff_base, backoff_cap = _backoff_settings(indexer_cfg)
 
         while True:
-            sessionid = await authenticate(indexer_cfg, credentials, max_retries=1)
+            try:
+                sessionid = await authenticate(indexer_cfg, credentials, max_retries=1)
+            except Exception:
+                # Nothing at the login step may end the sender. Log the
+                # exception type only, not its text, which can echo a URL.
+                logger.error("Login raised an error")
+                sessionid = None
             if not sessionid:
                 delay = reconnect_delay(failures, backoff_base, backoff_cap)
                 failures += 1
@@ -531,6 +574,14 @@ class PluginProcessManager:
                 if proc.is_alive():
                     logger.warning(f"Plugin process {proc.pid} did not stop gracefully, terminating")
                     proc.terminate()
-        if self.sender_proc and self.sender_proc.is_alive():
-            self.sender_proc.terminate()  # sender might need to be terminated as it has its own loop
+        if self.sender_proc is not None:
+            if self.sender_proc.is_alive():
+                self.sender_proc.terminate()  # sender has its own loop
+                self.sender_proc.join(timeout=5)
+                if self.sender_proc.is_alive():
+                    logger.warning("Sender process did not exit, killing it")
+                    self.sender_proc.kill()
+                    self.sender_proc.join(timeout=5)
+            else:
+                self.sender_proc.join(timeout=0)  # reap an already dead sender
         logger.info(f"Stopped all processes for {self.plugin_path}")

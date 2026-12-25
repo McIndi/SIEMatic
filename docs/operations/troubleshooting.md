@@ -49,6 +49,19 @@ Make sure that it matches the agent environment. For TLS,
 CA or server certificate that verifies the indexer's hostname. Verification is
 not disabled when the bundle is absent. The system trust roots are used instead.
 
+### Agents reconnect slowly after an indexer restart
+
+Each agent sender waits between login and connection attempts. The wait grows
+from `reconnect_backoff` (default 2 s) to `reconnect_backoff_max` (default
+120 s) with random jitter, and the sender never gives up. A base below 0.5 s,
+a cap below the base, or a value that is not a finite number is replaced by
+the default, and the agent log shows one warning. A cap above 3600 s is
+lowered to 3600 s.
+
+A login request that has already reached the indexer's login view finishes its
+password check and writes its session, even if the agent has stopped waiting
+for it. Back-off lowers the number of such logins. It does not cancel them.
+
 ## Crawlers or alerts do not run
 
 ```bash
