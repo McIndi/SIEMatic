@@ -50,6 +50,15 @@ Common keys are:
 
 Plugin-specific keys, including retention `rules`, are passed through unchanged.
 
+`failed_login_crawler` takes `match_terms`, a list of case-insensitive strings.
+An event whose data contains any term gives a finding. The default is
+`["failed login", "LOGIN_ERROR"]`, which covers Keycloak login errors.
+
+`always_finding_crawler` is a test rule. It creates a finding on the oldest event
+every time it runs and sends an alert, so it ships with `"enabled": False`. To
+test alert delivery, set `"enabled": True` for it in `CRAWLER_CONFIGS` and
+restart the crawler service. Turn it off again afterwards.
+
 ## Run and check
 
 Run all enabled instances indefinitely:

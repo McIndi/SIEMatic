@@ -6,6 +6,15 @@ title: Changelog
 
 ## Unreleased
 
+- Fixed the default 30-day retention rule so it also deletes `network_security`,
+  `host_security_posture`, `agents` and any index you add. It now uses a deny
+  list for the indexes that have shorter rules instead of an allow list.
+- Fixed `failed_login_crawler` so it matches Keycloak `LOGIN_ERROR` events. The
+  terms are set with `match_terms`.
+- Changed `always_finding_crawler` (a test rule) to ship disabled.
+- Set `shm_size` on the database container (default 512 MB, `DATABASE_SHM_SIZE`)
+  so large grouped searches no longer run out of shared memory.
+
 - Added a webhook alert plugin (`crawlers.alerting.webhook_alert.WebhookAlert`)
   that POSTs findings as JSON to ticketing or SOAR tools. It supports an
   HMAC-SHA256 signature with the secret read from an environment variable, a

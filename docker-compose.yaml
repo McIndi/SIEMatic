@@ -9,6 +9,10 @@ services:
       POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql
+    # Docker gives a container 64 MB of /dev/shm. Parallel queries over large
+    # time windows need more and fail with "could not resize shared memory
+    # segment". See docs/operations/scaling-and-performance.md.
+    shm_size: ${DATABASE_SHM_SIZE:-512mb}
     restart: unless-stopped
 
 
