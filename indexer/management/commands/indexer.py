@@ -24,6 +24,7 @@ def build_daphne_command(
     ssl_key=None,
     max_message_size=1_048_576,
     max_frame_size=1_048_576,
+    handshake_timeout=30,
 ):
     """Build a Daphne command with either a TCP or verified TLS endpoint."""
     if bool(ssl_cert) != bool(ssl_key):
@@ -53,6 +54,11 @@ def build_daphne_command(
         str(max_message_size),
         '--websocket-max-frame-size',
         str(max_frame_size),
+        # Daphne's default is 5 s. After a restart the WebSocket handshake
+        # queues behind logins, and a handshake that is dropped at 5 s costs
+        # the agent a new login on top of the one it already paid for.
+        '--websocket_connect_timeout',
+        str(handshake_timeout),
         '-v',
         '3',
         'SIEMatic.asgi:application',

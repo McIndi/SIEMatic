@@ -6,6 +6,15 @@ title: Changelog
 
 ## Unreleased
 
+- Changed how agent senders reconnect to the indexer. Waits now grow from 2 s
+  to 120 s with random jitter, the login request has a 30 s timeout, and a
+  sender no longer exits after 5 failed logins. Before, an indexer restart
+  made a fleet of agents retry in step on a fixed schedule, and senders that
+  gave up were restarted straight away, so the login load never eased. Set
+  `reconnect_backoff` and `reconnect_backoff_max` in the indexer settings to
+  change the limits. The indexer now gives a WebSocket 30 s to complete its
+  handshake, up from the Daphne default of 5 s, because after a restart the
+  handshake waits behind logins.
 - Added a webhook alert plugin (`crawlers.alerting.webhook_alert.WebhookAlert`)
   that POSTs findings as JSON to ticketing or SOAR tools. It supports an
   HMAC-SHA256 signature with the secret read from an environment variable, a

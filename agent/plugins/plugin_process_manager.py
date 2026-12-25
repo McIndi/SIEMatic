@@ -13,6 +13,7 @@ import ssl
 import websockets
 import asyncio
 import json
+import random
 import requests
 from pathlib import Path
 
@@ -77,6 +78,33 @@ def run_plugin(plugin_path, config, event_queue, ack_queue, stop_event):
         logger.exception("Exception in run_plugin: %s", e)
 
 
+RECONNECT_BACKOFF = 2.0
+RECONNECT_BACKOFF_MAX = 120.0
+LOGIN_TIMEOUT = 30.0
+
+
+def reconnect_delay(failures, base=RECONNECT_BACKOFF, cap=RECONNECT_BACKOFF_MAX):
+    """
+    Seconds to wait after the given number of consecutive failures.
+
+    Capped exponential back-off with jitter: the wait is drawn uniformly from
+    the upper half of min(cap, base * 2**failures). The jitter matters more
+    than the exponent. When an indexer restarts, every agent loses its
+    connection in the same second, and a fixed schedule makes them all return
+    together, again and again, while each login costs the indexer a few
+    hundred milliseconds of CPU.
+    """
+    ceiling = min(cap, base * 2 ** min(failures, 32))
+    return random.uniform(ceiling / 2, ceiling)
+
+
+def _backoff_settings(indexer_cfg):
+    return (
+        float(indexer_cfg.get('reconnect_backoff', RECONNECT_BACKOFF)),
+        float(indexer_cfg.get('reconnect_backoff_max', RECONNECT_BACKOFF_MAX)),
+    )
+
+
 def get_session_cookie(indexer_cfg, credentials):
     """
     Authenticate with indexer and return session cookie.
@@ -96,7 +124,9 @@ def get_session_cookie(indexer_cfg, credentials):
     if not credentials:
         raise ValueError("Credentials are required for authentication")
     with requests.Session() as session:
-        resp = session.get(login_url, verify=transport['requests_verify'])
+        resp = session.get(
+            login_url, verify=transport['requests_verify'], timeout=LOGIN_TIMEOUT,
+        )
         text = resp.text
         csrf_token = session.cookies.get('csrftoken')
         if not csrf_token:
@@ -119,6 +149,7 @@ def get_session_cookie(indexer_cfg, credentials):
             headers=login_headers,
             allow_redirects=False,
             verify=transport['requests_verify'],
+            timeout=LOGIN_TIMEOUT,
         )
         if resp.status_code not in (200, 302):
             logger.error("Login failed with status code %d", resp.status_code)
@@ -138,6 +169,10 @@ async def authenticate(indexer_cfg, credentials, max_retries=5):
     reconnect presents the same dead credential, so the sender retries
     forever without ever sending another event.
 
+    Waits between attempts follow reconnect_delay, so a fleet of agents
+    spreads its retries out. The sender calls this with max_retries=1 and
+    keeps its own failure count across logins and connections.
+
     Args:
         indexer_cfg: The indexer configuration.
         credentials: Mapping with username and password.
@@ -146,6 +181,7 @@ async def authenticate(indexer_cfg, credentials, max_retries=5):
     Returns:
         str or None: The session cookie, or None if every attempt failed.
     """
+    base, cap = _backoff_settings(indexer_cfg)
     for attempt in range(max_retries):
         try:
             sessionid = get_session_cookie(indexer_cfg, credentials)
@@ -157,12 +193,13 @@ async def authenticate(indexer_cfg, credentials, max_retries=5):
             sessionid = None
         if sessionid:
             return sessionid
-        wait_time = 2 ** attempt  # exponential backoff
-        logger.warning(
-            "Login failed, retrying in %s seconds (attempt %d/%d)",
-            wait_time, attempt + 1, max_retries,
-        )
-        await asyncio.sleep(wait_time)
+        if attempt + 1 < max_retries:
+            wait_time = reconnect_delay(attempt, base, cap)
+            logger.warning(
+                "Login failed, retrying in %.1f seconds (attempt %d/%d)",
+                wait_time, attempt + 1, max_retries,
+            )
+            await asyncio.sleep(wait_time)
     return None
 
 
@@ -202,11 +239,24 @@ def sender_process(event_queue, indexer_cfg, credentials=None, ack_queue=None):
         # because nothing is drained while a batch is still owed.
         pending = None
 
+        # Consecutive failures to log in or to hold a connection. The sender
+        # never exits on these: a process that gives up is restarted by the
+        # supervisor, which brings the whole fleet back at the same moment.
+        # It waits longer instead, up to the cap, with jitter.
+        failures = 0
+        backoff_base, backoff_cap = _backoff_settings(indexer_cfg)
+
         while True:
-            sessionid = await authenticate(indexer_cfg, credentials)
+            sessionid = await authenticate(indexer_cfg, credentials, max_retries=1)
             if not sessionid:
-                logger.error("Failed to authenticate after retries, sender_process exiting")
-                return
+                delay = reconnect_delay(failures, backoff_base, backoff_cap)
+                failures += 1
+                logger.warning(
+                    "Login failed, retrying in %.1f seconds (failure %d)",
+                    delay, failures,
+                )
+                await asyncio.sleep(delay)
+                continue
             connect_options = {
                 'additional_headers': {'Cookie': f"sessionid={sessionid}"},
             }
@@ -216,6 +266,7 @@ def sender_process(event_queue, indexer_cfg, credentials=None, ack_queue=None):
             try:
                 async with websockets.connect(uri, **connect_options) as websocket:
                     logger.info(f"WebSocket connection established to {uri}")
+                    failures = 0
                     resumed_agent_id = None
                     while True:
                         if pending is None:
@@ -299,7 +350,9 @@ def sender_process(event_queue, indexer_cfg, credentials=None, ack_queue=None):
                     logger.warning(
                         "Holding %d event(s) for the next connection", len(pending)
                     )
-                await asyncio.sleep(2)
+                delay = reconnect_delay(failures, backoff_base, backoff_cap)
+                failures += 1
+                await asyncio.sleep(delay)
     try:
         asyncio.run(send_events())
     except Exception as e:
