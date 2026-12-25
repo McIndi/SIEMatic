@@ -15,6 +15,10 @@ title: Changelog
   change the limits. The indexer now gives a WebSocket 30 s to complete its
   handshake, up from the Daphne default of 5 s, because after a restart the
   handshake waits behind logins.
+- Fixed the crawler service so scheduled and daemon plugins start on Python 3.14.
+  Child processes import the plugin after Django starts. Before, every run of the
+  data retention crawler failed with `AppRegistryNotReady`, so no events were
+  deleted.
 - Added a webhook alert plugin (`crawlers.alerting.webhook_alert.WebhookAlert`)
   that POSTs findings as JSON to ticketing or SOAR tools. It supports an
   HMAC-SHA256 signature with the secret read from an environment variable, a
