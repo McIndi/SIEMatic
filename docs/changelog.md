@@ -6,6 +6,10 @@ title: Changelog
 
 ## Unreleased
 
+- Fixed the crawler service so scheduled and daemon plugins start on Python 3.14.
+  Child processes import the plugin after Django starts. Before, every run of the
+  data retention crawler failed with `AppRegistryNotReady`, so no events were
+  deleted.
 - Added a webhook alert plugin (`crawlers.alerting.webhook_alert.WebhookAlert`)
   that POSTs findings as JSON to ticketing or SOAR tools. It supports an
   HMAC-SHA256 signature with the secret read from an environment variable, a
