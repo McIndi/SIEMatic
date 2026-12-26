@@ -1,0 +1,447 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "name": "SIEMatic-vendored-files",
+      "version": "see git tag"
+    },
+    "properties": [
+      {
+        "name": "siematic:source",
+        "value": "hand-maintained; versions and hashes come from tools/vendor_manifest.json and are checked by tools/check_licenses.py"
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "npm:bootstrap@5.3.8",
+      "name": "bootstrap",
+      "version": "5.3.8",
+      "purl": "pkg:npm/bootstrap@5.3.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "siematic:vendored-files",
+          "value": "static/vendor/bootstrap/bootstrap.min.css, static/vendor/bootstrap/bootstrap.min.css.map, static/vendor/bootstrap/bootstrap.bundle.min.js, static/vendor/bootstrap/bootstrap.bundle.min.js.map"
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "name": "static/vendor/bootstrap/bootstrap.min.css",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "d85327d99c7a3ee1f9b5d0500d1370acea3ad2db39c163c2f51f232baedbdede"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "name": "static/vendor/bootstrap/bootstrap.min.css.map",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "48144faf6aa0fb3cd2ce748d9730238f888f4ab715f05dabd1c9af2c5671988a"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "name": "static/vendor/bootstrap/bootstrap.bundle.min.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "e4fd49181388c48ec5040bd3fe66f57c29c8e67fcd8502b3354b96ec7ab47cc7"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "name": "static/vendor/bootstrap/bootstrap.bundle.min.js.map",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "c61123e58cc0a4b65d737ba070c485911b3dbec6d7b802bdf6628395abd9c08b"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "npm:jquery@3.7.1",
+      "name": "jquery",
+      "version": "3.7.1",
+      "purl": "pkg:npm/jquery@3.7.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "siematic:vendored-files",
+          "value": "static/vendor/jquery/jquery.min.js"
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "name": "static/vendor/jquery/jquery.min.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "fc9a93dd241f6b045cbff0481cf4e1901becd0e12fb45166a8f17f95823f0b1a"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "npm:chart.js@4.5.1",
+      "name": "chart.js",
+      "version": "4.5.1",
+      "purl": "pkg:npm/chart.js@4.5.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "siematic:vendored-files",
+          "value": "static/vendor/chart.js/chart.umd.js, static/vendor/chart.js/chart.umd.js.map"
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "name": "static/vendor/chart.js/chart.umd.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "ecc3cd1eeb8c34d2178e3f59fd63ec5a3d84358c11730af0b9958dc886d7652a"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "name": "static/vendor/chart.js/chart.umd.js.map",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "50f788499bc584696c2344c77e91af0f80a518eca93e312ddbb8008d7525d7fa"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "npm:datatables.net@2.3.8",
+      "name": "datatables.net",
+      "version": "2.3.8",
+      "purl": "pkg:npm/datatables.net@2.3.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "siematic:vendored-files",
+          "value": "static/vendor/datatables/dataTables.min.js"
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "name": "static/vendor/datatables/dataTables.min.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "14003b703de0e0019277baff32ce03a0b8a1aba6a97c86bb4b67d430336085de"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "npm:datatables.net-bs5@2.3.8",
+      "name": "datatables.net-bs5",
+      "version": "2.3.8",
+      "purl": "pkg:npm/datatables.net-bs5@2.3.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "siematic:vendored-files",
+          "value": "static/vendor/datatables/dataTables.bootstrap5.min.css, static/vendor/datatables/dataTables.bootstrap5.min.js"
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "name": "static/vendor/datatables/dataTables.bootstrap5.min.css",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "38a56c35899a27ed8f29096321472522cee35e25a91989116fe08f1de33401ec"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "name": "static/vendor/datatables/dataTables.bootstrap5.min.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "5adfe8c7957aaec56ef0403aa9e1fcdf7165785f092c34bb55c9075ea660ddbc"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "npm:datatables.net-buttons@3.2.6",
+      "name": "datatables.net-buttons",
+      "version": "3.2.6",
+      "purl": "pkg:npm/datatables.net-buttons@3.2.6",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "siematic:vendored-files",
+          "value": "static/vendor/datatables/buttons/dataTables.buttons.min.js, static/vendor/datatables/buttons/buttons.html5.min.js, static/vendor/datatables/buttons/buttons.print.min.js"
+        },
+        {
+          "name": "siematic:note",
+          "value": "buttons.html5.min.js includes FileSaver.js 1.3.3 (MIT)."
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "name": "static/vendor/datatables/buttons/dataTables.buttons.min.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "243f85216f9bed6b10492ed6f4ee60b6a451fddc4850d818eb5a240e4a241b32"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "name": "static/vendor/datatables/buttons/buttons.html5.min.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "8a4bc1b894c183fdf2289fb42135978df647ff274832151da832867c8cb58f1f"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "name": "static/vendor/datatables/buttons/buttons.print.min.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "25a9469b202cf1d1302d8aa5200b81ef3c587e0798ed1ef72d16231f124d3c3c"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "npm:datatables.net-buttons-bs5@3.2.6",
+      "name": "datatables.net-buttons-bs5",
+      "version": "3.2.6",
+      "purl": "pkg:npm/datatables.net-buttons-bs5@3.2.6",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "siematic:vendored-files",
+          "value": "static/vendor/datatables/buttons/buttons.bootstrap5.min.css, static/vendor/datatables/buttons/buttons.bootstrap5.min.js"
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "name": "static/vendor/datatables/buttons/buttons.bootstrap5.min.css",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "29a082ee1c05aac8eac50e71a1861cde10144c352a289c7ae3ad8dd0e44439b7"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "name": "static/vendor/datatables/buttons/buttons.bootstrap5.min.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "e799b00d16687d245b868139cc956579fa5568b765656a7a86dfa3d24b9ddb3f"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "npm:jszip@3.10.1",
+      "name": "jszip",
+      "version": "3.10.1",
+      "purl": "pkg:npm/jszip@3.10.1",
+      "licenses": [
+        {
+          "expression": "MIT OR GPL-3.0-or-later"
+        }
+      ],
+      "properties": [
+        {
+          "name": "siematic:vendored-files",
+          "value": "static/vendor/jszip/jszip.min.js"
+        },
+        {
+          "name": "siematic:note",
+          "value": "Dual licence. Used under MIT. The file bundles pako (MIT AND Zlib), named in its header."
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "name": "static/vendor/jszip/jszip.min.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "acc7e41455a80765b5fd9c7ee1b8078a6d160bbbca455aeae854de65c947d59e"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "npm:pdfmake@0.2.23",
+      "name": "pdfmake",
+      "version": "0.2.23",
+      "purl": "pkg:npm/pdfmake@0.2.23",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "siematic:vendored-files",
+          "value": "static/vendor/pdfmake/pdfmake.min.js, static/vendor/pdfmake/pdfmake.min.js.map, static/vendor/pdfmake/vfs_fonts.js"
+        },
+        {
+          "name": "siematic:note",
+          "value": "Webpack bundle of pdfmake and its npm dependencies (pdfkit fork, fontkit fork, linebreak, iconv-lite, xmldoc and others). Its npm dependency tree is MIT, ISC and BlueOak-1.0.0 (sax, listed as its own component). The bundle itself declares MIT. vfs_fonts.js embeds Roboto fonts (Apache-2.0)."
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "name": "static/vendor/pdfmake/pdfmake.min.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "4410187c36ed6dd8cbfbaeea5b6fab6244238b3479c6de1cfe125d2c61fc2ba0"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "name": "static/vendor/pdfmake/pdfmake.min.js.map",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "7b45a8c039db4915bceb165e6101746f5501b9a05c0e8264e2522a6acde057c5"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "name": "static/vendor/pdfmake/vfs_fonts.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "23e7c970fa9e75d296ea565939502a69ab2184cf40756c7d4670b6dabf470b58"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "font:roboto",
+      "name": "Roboto",
+      "version": "embedded in pdfmake vfs_fonts.js",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "description": "Roboto Regular, Italic, Medium and MediumItalic, base64 inside static/vendor/pdfmake/vfs_fonts.js, unmodified."
+    },
+    {
+      "type": "library",
+      "bom-ref": "npm:sax@1.8.1",
+      "name": "sax",
+      "version": "1.8.1",
+      "purl": "pkg:npm/sax@1.8.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BlueOak-1.0.0"
+          }
+        }
+      ],
+      "description": "Dependency of pdfmake (through xmldoc), inside static/vendor/pdfmake/pdfmake.min.js."
+    }
+  ]
+}
