@@ -102,6 +102,18 @@ def reconnect_delay(failures, base=RECONNECT_BACKOFF, cap=RECONNECT_BACKOFF_MAX)
 RECONNECT_BACKOFF_FLOOR = 0.5
 RECONNECT_BACKOFF_CEILING = 3600.0
 
+# Setting names already warned about in this process. The sender reads its
+# settings on every login, so without this a bad value would log once per
+# attempt.
+_warned_backoff_settings = set()
+
+
+def _warn_once(key, message, *args):
+    if key in _warned_backoff_settings:
+        return
+    _warned_backoff_settings.add(key)
+    logger.warning(message, *args)
+
 
 def _backoff_value(indexer_cfg, key, default, floor):
     """
@@ -118,13 +130,15 @@ def _backoff_value(indexer_cfg, key, default, floor):
     except (TypeError, ValueError):
         value = math.nan
     if not math.isfinite(value) or value < floor:
-        logger.warning(
+        _warn_once(
+            key,
             "Ignoring %s: it must be a number of at least %s seconds. "
             "Using %s.", key, floor, default,
         )
         return default
     if value > RECONNECT_BACKOFF_CEILING:
-        logger.warning(
+        _warn_once(
+            key,
             "Lowering %s to the maximum of %s seconds.",
             key, RECONNECT_BACKOFF_CEILING,
         )
@@ -139,7 +153,9 @@ def _backoff_settings(indexer_cfg):
     cap = _backoff_value(
         indexer_cfg, 'reconnect_backoff_max', RECONNECT_BACKOFF_MAX, base,
     )
-    return base, cap
+    # A rejected cap falls back to the default, which can be below a large
+    # base. The cap is never below the base.
+    return base, max(cap, base)
 
 
 def get_session_cookie(indexer_cfg, credentials):

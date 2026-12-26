@@ -31,6 +31,7 @@ from agent.plugins.base import (
     collection_status,
     fetch_checkpoints,
 )
+from agent.plugins import plugin_process_manager
 from agent.plugins.plugin_process_manager import (
     LOGIN_TIMEOUT,
     PluginProcessManager,
@@ -669,9 +670,43 @@ class ReconnectStormTests(SimpleTestCase):
 
 
 class BackoffSettingsTests(SimpleTestCase):
+    def setUp(self):
+        # Each test starts with nothing warned about yet.
+        warned = patch(
+            'agent.plugins.plugin_process_manager._warned_backoff_settings',
+            set(), create=True,
+        )
+        warned.start()
+        self.addCleanup(warned.stop)
+
+    def test_a_bad_value_logs_one_warning_across_many_calls(self):
+        cfg = {'reconnect_backoff': -1, 'reconnect_backoff_max': 1e30}
+        with self.assertLogs(
+            'agent.plugins.plugin_process_manager', level='WARNING',
+        ) as logs:
+            for _ in range(5):
+                _backoff_settings(cfg)
+
+        # One for the rejected base, one for the lowered cap, not ten.
+        self.assertEqual(len(logs.records), 2)
+
+    def test_the_cap_is_never_below_a_large_base(self):
+        # 600 is above the default cap of 120, so a rejected cap that falls
+        # back to the default used to come out below the base.
+        for label, cfg in (
+            ('missing', {'reconnect_backoff': 600}),
+            ('text', {'reconnect_backoff': 600, 'reconnect_backoff_max': 'x'}),
+            ('too small', {'reconnect_backoff': 600, 'reconnect_backoff_max': 5}),
+        ):
+            with self.subTest(cap=label):
+                base, cap = _backoff_settings(cfg)
+                self.assertEqual(base, 600.0)
+                self.assertGreaterEqual(cap, base)
+
     def test_bad_values_fall_back_to_the_defaults(self):
         for bad in (0, -1, -0.0, float('nan'), float('inf'), -float('inf'), 'x', None, 0.1):
             with self.subTest(bad=bad):
+                plugin_process_manager._warned_backoff_settings.clear()
                 with self.assertLogs(
                     'agent.plugins.plugin_process_manager', level='WARNING',
                 ) as logs:
