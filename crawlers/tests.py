@@ -17,6 +17,8 @@ from .plugins.always_finding_crawler import AlwaysFindingCrawler
 from .management.commands.run_crawlers import dotted_path, run_scheduled_plugin
 from .plugins.base import BaseCrawlerPlugin
 from .plugins.data_retention_crawler import DataRetentionCrawler
+from .plugins.failed_login_crawler import FailedLoginCrawler
+from SIEMatic.settings import crawler as crawler_settings
 
 
 class FindingTriageViewTests(TestCase):
@@ -347,6 +349,51 @@ class CrawlerBehaviorTests(TestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].to, ["soc@example.test"])
         self.assertIn("Suspicious process", mail.outbox[0].subject)
+
+
+class DefaultCrawlerConfigTests(TestCase):
+    def test_test_crawler_is_off_by_default(self):
+        config = crawler_settings.CRAWLER_CONFIGS['always_finding_crawler']
+        self.assertFalse(config['enabled'])
+
+    def test_default_30_day_rule_covers_agent_and_added_indexes(self):
+        config = crawler_settings.CRAWLER_CONFIGS['30_day_retention_crawler']
+        old = timezone.now() - timedelta(days=31)
+        covered = ['network_security', 'host_security_posture', 'agents',
+                   'sysmon', 'default', 'security', 'my_new_index']
+        own_rule = ['windows_events', 'scheduled_tasks', 'watchdog']
+        events = {
+            name: Event.objects.create(index=name, host='h', data='x')
+            for name in covered + own_rule
+        }
+        Event.objects.update(created=old)
+        recent = Event.objects.create(index='network_security', host='h', data='new')
+
+        DataRetentionCrawler(config).run()
+
+        for name in covered:
+            self.assertFalse(Event.objects.filter(pk=events[name].pk).exists(), name)
+        for name in own_rule:
+            self.assertTrue(Event.objects.filter(pk=events[name].pk).exists(), name)
+        self.assertTrue(Event.objects.filter(pk=recent.pk).exists())
+
+    def test_failed_login_matches_keycloak_login_error(self):
+        config = crawler_settings.CRAWLER_CONFIGS['failed_login_crawler']
+        keycloak = Event.objects.create(
+            index='keycloak', host='kc', sourcetype='json',
+            data='{"type": "LOGIN_ERROR", "error": "invalid_user_credentials"}',
+        )
+        text = Event.objects.create(index='kube', host='k', data='Failed login for bob')
+        other = Event.objects.create(
+            index='keycloak', host='kc', sourcetype='json',
+            data='{"type": "LOGIN", "userId": "1"}',
+        )
+
+        FailedLoginCrawler(config)._scan()
+
+        matched = set(Finding.objects.values_list('event_id', flat=True))
+        self.assertEqual(matched, {keycloak.pk, text.pk})
+        self.assertNotIn(other.pk, matched)
 
 
 class NoopCrawler(BaseCrawlerPlugin):

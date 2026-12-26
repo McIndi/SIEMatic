@@ -5,6 +5,7 @@ Example crawler plugin: Detects failed login attempts.
 import logging
 import time
 from datetime import timedelta
+from django.db.models import Q
 from django.utils import timezone
 from .base import BaseCrawlerPlugin
 
@@ -13,9 +14,11 @@ logger = logging.getLogger(__name__)
 class FailedLoginCrawler(BaseCrawlerPlugin):
     """
     Crawler that detects failed login events.
-    Looks for events containing 'failed login' in the data field.
+    Looks for any of the configured `match_terms` in the data field. The
+    default terms are 'failed login' and 'LOGIN_ERROR' (Keycloak).
     """
     name = 'failed_login_crawler'
+    default_match_terms = ('failed login', 'LOGIN_ERROR')
 
     def run(self):
         logger.info(f"Running {self.name} crawler")
@@ -32,8 +35,11 @@ class FailedLoginCrawler(BaseCrawlerPlugin):
         # Limit to events created within 1.5x the interval ago
         interval = self.config.get('interval', 60)
         since = timezone.now() - timedelta(seconds=interval * 1.5)
-        # Query events with 'failed login' in data, created since then
-        queryset = self.get_queryset().filter(data__icontains='failed login', created__gte=since)
+        terms = self.config.get('match_terms') or self.default_match_terms
+        match = Q()
+        for term in terms:
+            match |= Q(data__icontains=term)
+        queryset = self.get_queryset().filter(match, created__gte=since)
         for event in queryset:
             self.create_finding(
                 event=event,
