@@ -3,7 +3,10 @@ Tests for the project app.
 
 This module contains unit tests for profiles, authentication, and default permissions.
 """
+import contextlib
 import json
+import os
+import unittest
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +17,7 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.forms.models import model_to_dict
+from django.db import transaction
 from django.db.utils import OperationalError
 from django.test import TestCase, Client, override_settings
 from django.urls import NoReverseMatch, reverse
@@ -110,6 +114,137 @@ class RundevSuperuserTests(TestCase):
                 f'USERNAME={DEV_SUPERUSER_USERNAME}\n'
                 'PASSWORD=random-password\n',
             )
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX file modes only')
+    def test_write_superuser_credentials_creates_file_owner_only(self):
+        command = RundevCommand()
+        modes = []
+        real_replace = os.replace
+
+        def replace_and_record(source, target):
+            modes.append(os.stat(source).st_mode & 0o777)
+            real_replace(source, target)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            path.write_text('old', encoding='utf-8')
+            path.chmod(0o644)
+            with patch('os.chmod', side_effect=AssertionError('chmod not allowed')), \
+                    patch('os.replace', side_effect=replace_and_record):
+                command._write_superuser_credentials(path, 'random-password', 8443)
+            self.assertEqual(modes, [0o600])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(os.listdir(directory), ['credentials.txt'])
+
+    def test_database_failure_keeps_old_file_and_removes_temp(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            path.write_text('old', encoding='utf-8')
+            with patch.object(command, '_configure_superuser', side_effect=RuntimeError('db down')):
+                with self.assertRaises(RuntimeError):
+                    command._rotate_superuser_credentials(path, 'new-password', 8443)
+            self.assertEqual(path.read_text(encoding='utf-8'), 'old')
+            self.assertEqual(os.listdir(directory), ['credentials.txt'])
+        user = get_user_model().objects.get(username=DEV_SUPERUSER_USERNAME)
+        self.assertTrue(user.check_password('old-password'))
+
+    def test_replace_failure_after_commit_restores_old_password(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            path.write_text('old', encoding='utf-8')
+            with patch('os.replace', side_effect=OSError('disk full')):
+                with self.assertRaises(CommandError):
+                    command._rotate_superuser_credentials(path, 'new-password', 8443)
+            self.assertEqual(path.read_text(encoding='utf-8'), 'old')
+            self.assertEqual(os.listdir(directory), ['credentials.txt'])
+        user = get_user_model().objects.get(username=DEV_SUPERUSER_USERNAME)
+        self.assertTrue(user.check_password('old-password'))
+        self.assertFalse(user.check_password('new-password'))
+
+    def test_commit_failure_leaves_file_and_old_password(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        real_atomic = transaction.atomic
+
+        @contextlib.contextmanager
+        def failing_commit():
+            with real_atomic():
+                yield
+                raise OperationalError('commit failed')
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            path.write_text('old', encoding='utf-8')
+            with patch('project.management.commands.rundev.transaction.atomic', failing_commit):
+                with patch('os.replace') as replace:
+                    with self.assertRaises(OperationalError):
+                        command._rotate_superuser_credentials(path, 'new-password', 8443)
+            replace.assert_not_called()
+            self.assertEqual(path.read_text(encoding='utf-8'), 'old')
+            self.assertEqual(os.listdir(directory), ['credentials.txt'])
+        user = get_user_model().objects.get(username=DEV_SUPERUSER_USERNAME)
+        self.assertTrue(user.check_password('old-password'))
+
+    def test_cleanup_failure_does_not_hide_primary_error(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            with patch('os.replace', side_effect=OSError('disk full')), \
+                    patch('pathlib.Path.unlink', side_effect=PermissionError('locked-secret')), \
+                    self.assertLogs('project.management.commands.rundev', level='WARNING') as logs:
+                with self.assertRaises(CommandError) as raised:
+                    command._rotate_superuser_credentials(path, 'new-password', 8443)
+            self.assertIn('disk full', str(raised.exception))
+            self.assertIn('PermissionError', ''.join(logs.output))
+            self.assertNotIn('locked-secret', ''.join(logs.output))
+
+    @staticmethod
+    def _failing_fdopen(fd, *args, **kwargs):
+        os.close(fd)
+        raise OSError('write failed')
+
+    def test_staging_write_error_is_raised_when_cleanup_also_fails(self):
+        command = RundevCommand()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            with patch('os.fdopen', side_effect=self._failing_fdopen), \
+                    patch('pathlib.Path.unlink', side_effect=PermissionError('locked-secret')), \
+                    self.assertLogs('project.management.commands.rundev', level='WARNING') as logs:
+                with self.assertRaises(CommandError) as raised:
+                    command._stage_superuser_credentials(path, 'new-password', 8443)
+        self.assertIn('write failed', str(raised.exception))
+        self.assertIn('PermissionError', ''.join(logs.output))
+        self.assertNotIn('locked-secret', ''.join(logs.output))
+
+    def test_replace_error_is_raised_when_password_restore_also_fails(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'credentials.txt'
+            with patch('os.replace', side_effect=OSError('disk full')), \
+                    patch.object(command, '_restore_superuser_password',
+                                 side_effect=RuntimeError('restore-secret')), \
+                    self.assertLogs('project.management.commands.rundev', level='ERROR') as logs:
+                with self.assertRaises(CommandError) as raised:
+                    command._rotate_superuser_credentials(path, 'new-password', 8443)
+        self.assertIn('disk full', str(raised.exception))
+        output = ''.join(logs.output)
+        self.assertIn('RuntimeError', output)
+        self.assertIn('may disagree', output)
+        self.assertNotIn('restore-secret', output)
+
+    def test_rotate_sets_new_password_after_write(self):
+        command = RundevCommand()
+        command._configure_superuser('old-password')
+        with TemporaryDirectory() as directory:
+            command._rotate_superuser_credentials(Path(directory) / 'c.txt', 'new-password', 8443)
+        user = get_user_model().objects.get(username=DEV_SUPERUSER_USERNAME)
+        self.assertTrue(user.check_password('new-password'))
 
     @patch('project.management.commands.rundev.subprocess.Popen')
     def test_start_assigns_child_to_process_job(self, popen):

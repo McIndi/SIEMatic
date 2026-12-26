@@ -8,6 +8,7 @@ import multiprocessing
 import time
 from datetime import datetime, timedelta
 from django.core.management.base import BaseCommand
+from django.utils.module_loading import import_string
 from django.conf import settings
 import django
 
@@ -19,20 +20,32 @@ except ImportError:
     croniter = None
     logger.warning("croniter not installed, scheduled plugins will use simple intervals")
 
-def run_daemon_plugin(plugin_class, config):
+def dotted_path(plugin_class):
+    """Return the dotted path a child process can import the plugin from."""
+    return f'{plugin_class.__module__}.{plugin_class.__qualname__}'
+
+
+def run_daemon_plugin(plugin_path, config):
     """
     Run a daemon plugin (plugin handles its own loop).
+
+    The plugin is passed by dotted path, not as a class. Python 3.14 starts
+    child processes with forkserver, which imports the class before this
+    function runs. A plugin module that imports models would then fail with
+    AppRegistryNotReady, so the import happens after django.setup().
     """
     django.setup()  # Initialize Django in child process
+    plugin_class = import_string(plugin_path)
     plugin = plugin_class(config)
     logger.info("Starting daemon plugin: %s", plugin.name)
     plugin.run()
 
-def run_scheduled_plugin(plugin_class, config):
+def run_scheduled_plugin(plugin_path, config):
     """
-    Run a scheduled plugin once.
+    Run a scheduled plugin once. See run_daemon_plugin for why this takes a path.
     """
     django.setup()  # Initialize Django in child process
+    plugin_class = import_string(plugin_path)
     plugin = plugin_class(config)
     logger.info("Running scheduled plugin: %s", plugin.name)
     plugin.run()
@@ -119,7 +132,7 @@ class Command(BaseCommand):
                         
                         if instance_name not in daemon_processes:
                             # Start new
-                            proc = multiprocessing.Process(target=run_daemon_plugin, args=(plugin_class, config))
+                            proc = multiprocessing.Process(target=run_daemon_plugin, args=(dotted_path(plugin_class), config))
                             proc.start()
                             daemon_processes[instance_name] = {'process': proc, 'restart_count': 0}
                             logger.info("Started daemon process for %s", instance_name)
@@ -128,7 +141,7 @@ class Command(BaseCommand):
                             if not proc_info['process'].is_alive():
                                 if proc_info['restart_count'] < max_restarts:
                                     # Restart
-                                    proc = multiprocessing.Process(target=run_daemon_plugin, args=(plugin_class, config))
+                                    proc = multiprocessing.Process(target=run_daemon_plugin, args=(dotted_path(plugin_class), config))
                                     proc.start()
                                     proc_info['process'] = proc
                                     proc_info['restart_count'] += 1
@@ -145,7 +158,7 @@ class Command(BaseCommand):
                         next_run = scheduled_next_runs.get(instance_name)
                         if next_run and now >= next_run:
                             # Spawn process for scheduled run
-                            proc = multiprocessing.Process(target=run_scheduled_plugin, args=(plugin_class, config))
+                            proc = multiprocessing.Process(target=run_scheduled_plugin, args=(dotted_path(plugin_class), config))
                             proc.start()
                             scheduled_last_runs[instance_name] = now
                             # Update next run

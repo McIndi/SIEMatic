@@ -4,10 +4,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework import permissions, serializers, viewsets
 from drf_spectacular.utils import extend_schema
 
+import logging
+
 from search2.engine.core import run_pipeline
-from search2.utils import coerce_to_list_of_dicts
+from search2.utils import GENERIC_SEARCH_ERROR, coerce_to_list_of_dicts, log_search_failure
 from .models import SavedSearch
 from .serializers import SavedSearchSerializer
+
+logger = logging.getLogger(__name__)
 
 
 class SearchRunRequestSerializer(serializers.Serializer):
@@ -41,11 +45,9 @@ class Search2RunView(APIView):
             result = run_pipeline(None, query, request=request)
             rows = coerce_to_list_of_dicts(result)
             return Response({"rows": rows, "meta": {"count": len(rows)}})
-        except Exception as e:
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.exception(f"[search2 API] Error occurred while running pipeline: {e}")
-            return Response({"error": str(e)}, status=400)
+        except Exception as exc:
+            log_search_failure('search2_run_api', exc, request.user)
+            return Response({"error": GENERIC_SEARCH_ERROR}, status=400)
 
 
 class SavedSearchViewSet(viewsets.ModelViewSet):

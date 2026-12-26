@@ -119,7 +119,7 @@ class SearchCmd:
         Model = apps.get_model(app_label, model_name)
         logger.debug("Resolved model: %s", Model)
         if not Model:
-            logger.exception("Unknown model '%s'", args.model)
+            logger.debug("Unknown model '%s'", args.model)
             raise ValueError(f"Unknown model '{args.model}'")
         qs = Model.objects.all()
         logger.debug("Initial QuerySet: %s", qs.query)
@@ -142,7 +142,7 @@ class SearchCmd:
             Model = apps.get_model(app_label, model_name)
             logger.debug("Resolved model: %s", Model)
             if not Model:
-                logger.exception("Unknown model '%s'", args.model)
+                logger.debug("Unknown model '%s'", args.model)
                 raise ValueError(f"Unknown model '{args.model}'")
             qs = Model.objects.all()
             logger.debug("New base QuerySet: %s", qs.query)

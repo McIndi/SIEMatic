@@ -42,7 +42,7 @@ class RunSavedSearchCommand:
         else:
             accessible_searches = list(visible_searches.exclude(owner=user))
             if not accessible_searches:
-                logger.error("SavedSearch with name '%s' is not visible to %s.", args.name, user)
+                logger.warning("run_saved_search: requested saved search is not visible to user_id=%s", getattr(user, "pk", None))
                 raise ValueError(f"SavedSearch with name '{args.name}' does not exist or is not shared with you.")
             if len(accessible_searches) > 1:
                 raise ValueError(
