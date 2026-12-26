@@ -27,6 +27,15 @@ can combine data from another alias with pandas. Cross-database joins move data
 into process memory and can be CPU- and memory-intensive. Filter and limit both
 sides before joining.
 
+## Database shared memory
+
+PostgreSQL parallel queries use `/dev/shm`. A container gets only 64 MB by
+default, so a grouped search over a large time window can fail with
+`could not resize shared memory segment ... No space left on device`.
+`docker-compose.yaml` sets `shm_size` on `siematic-db` to 512 MB. Set
+`DATABASE_SHM_SIZE` in `.env` (for example `1gb`) to change it, then recreate
+the database container. Without Compose, pass `--shm-size` to the container.
+
 ## Search
 
 The default `SIEMATIC_SEARCH["MAX_ROWS"]` cap is 10,000 rows. Prefer selective

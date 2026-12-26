@@ -24,8 +24,7 @@ Each policy is a scheduled crawler instance whose `name` is
     "rules": [
         {
             "split_by": "index",
-            "allow": ["default", "sysmon", "security"],
-            "deny": [],
+            "deny": ["windows_events", "scheduled_tasks", "watchdog"],
         },
     ],
 },
@@ -36,9 +35,15 @@ values of the named `split_by` field. `allow` limits deletion to listed values.
 `deny` excludes listed values. Use separate named instances for different
 retention periods.
 
+The default 30-day rule has no `allow` list. It covers every index except the
+ones in `deny`, so indexes you add later, and the agent indexes
+`network_security`, `host_security_posture` and `agents`, are deleted after 30
+days. The denied indexes have their own shorter rules. If a rule has an `allow`
+list, an index that is in no rule's list is never deleted.
+
 Before you enable a policy, reproduce its cutoff and selection as a search.
 Examine the matching events. Make sure that no legal hold or incident response
-requirement applies. Start with a narrow allowlist. After deployment, examine
+requirement applies. Start with a narrow rule. After deployment, examine
 the crawler logs. Then measure the database size. PostgreSQL can require a
 vacuum operation before it can reuse the free space.
 
