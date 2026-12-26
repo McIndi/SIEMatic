@@ -671,3 +671,59 @@ class ServeSignalHandlingTests(TestCase):
             server.run()
 
         self.assertEqual(calls, ['subscribe', 'start', 'block'])
+
+
+class DatabasePoolSettingsTests(unittest.TestCase):
+    """The indexer must share a few PostgreSQL connections between clients."""
+
+    def test_postgresql_gets_a_pool_by_default(self):
+        from SIEMatic.settings.base import database_pool_options
+
+        self.assertEqual(
+            database_pool_options('django.db.backends.postgresql', '20'),
+            {'min_size': 2, 'max_size': 20},
+        )
+
+    def test_small_size_lowers_the_minimum(self):
+        from SIEMatic.settings.base import database_pool_options
+
+        self.assertEqual(
+            database_pool_options('django.db.backends.postgresql', '1'),
+            {'min_size': 1, 'max_size': 1},
+        )
+
+    def test_zero_turns_the_pool_off(self):
+        from SIEMatic.settings.base import database_pool_options
+
+        self.assertIsNone(database_pool_options('django.db.backends.postgresql', '0'))
+
+    def test_sqlite_never_gets_a_pool(self):
+        from SIEMatic.settings.base import database_pool_options
+
+        self.assertIsNone(database_pool_options('django.db.backends.sqlite3', '20'))
+
+    def test_bad_size_is_rejected(self):
+        from django.core.exceptions import ImproperlyConfigured
+        from SIEMatic.settings.base import database_pool_options
+
+        for value in ('many', '-1', ''):
+            with self.subTest(value=value):
+                with self.assertRaises(ImproperlyConfigured):
+                    database_pool_options('django.db.backends.postgresql', value)
+
+    def test_shutdown_closes_only_pooled_connections(self):
+        from SIEMatic.settings import base
+
+        pooled = SimpleNamespace(
+            settings_dict={'OPTIONS': {'pool': {'max_size': 2}}},
+            close_pool=Mock(),
+        )
+        plain = SimpleNamespace(
+            settings_dict={'OPTIONS': {}},
+            close_pool=Mock(),
+        )
+        with patch('django.db.connections.all', return_value=[pooled, plain]):
+            base.close_database_pools()
+
+        pooled.close_pool.assert_called_once_with()
+        plain.close_pool.assert_not_called()

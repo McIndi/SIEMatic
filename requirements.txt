@@ -19,7 +19,7 @@ psutil==7.2.2
 croniter==6.2.4
 cryptography==50.0.1
 pywin32==312; sys_platform == 'win32'
-psycopg[binary]==3.3.5
+psycopg[binary,pool]==3.3.5
 
 # Transitive dependencies, pinned for a fully reproducible install.
 annotated-doc==0.0.5
@@ -54,6 +54,7 @@ numpy==2.5.2
 packaging==26.3
 portend==3.2.1
 psycopg-binary==3.3.5
+psycopg-pool==3.3.4
 pycparser==3.0
 Pygments==2.21.0
 PyJWT==2.15.0

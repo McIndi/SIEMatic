@@ -13,6 +13,7 @@ accept `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
 | `DATABASE_HOST` | empty | Database server hostname. |
 | `DATABASE_NAME` | `db.sqlite3` | Database name or SQLite file path. |
 | `DATABASE_PASSWORD` | empty | Database user's password. |
+| `DATABASE_POOL_MAX_SIZE` | `20` | Largest number of PostgreSQL connections one process keeps in its pool. Other database engines ignore it. `0` turns the pool off, which opens a new connection for every ingest message. |
 | `DATABASE_PORT` | empty | Database server port. |
 | `DATABASE_USER` | empty | Database username. |
 | `DEFAULT_FROM_EMAIL` | `siematic@example.com` | Sender address for application email. |

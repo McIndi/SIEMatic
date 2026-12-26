@@ -27,6 +27,13 @@ by `python tools/notices.py --check`. Do not edit the tables by hand: run
   https://www.gnu.org/licenses/lgpl-3.0.txt and the `licenses` folder inside
   each installed package. `psycopg-binary` also bundles libpq (PostgreSQL
   licence) and OpenSSL (Apache-2.0).
+* LGPL-3.0-only: `psycopg-pool` 3.3.4, installed from PyPI as a normal
+  package. It is not modified, vendored or copied into SIEMatic code, and
+  Django's own pool option imports it, so a user can replace it. Source for
+  this release: https://github.com/psycopg/psycopg/tree/pool-3.3.4. The full
+  LGPL-3.0 and GPL-3.0 texts ship in the container image at
+  `/usr/share/licenses/siematic/` and in the release (`licenses/lgpl-3.0.txt`
+  and `licenses/gpl-3.0.txt`).
 * MPL-2.0: `certifi` and `mozilla-django-oidc` are used unmodified. Source:
   https://github.com/certifi/python-certifi and
   https://github.com/mozilla/mozilla-django-oidc. Changes to MPL files, if
@@ -175,6 +182,7 @@ fails a closed-build release while any remain.
 | Python | psutil | 7.2.2 | BSD-3-Clause |  |  |
 | Python | psycopg | 3.3.5 | LGPL-3.0-only |  |  |
 | Python | psycopg-binary | 3.3.5 | LGPL-3.0-only |  |  |
+| Python | psycopg-pool | 3.3.4 | LGPL-3.0-only |  |  |
 | Python | pycparser | 3.0 | BSD-3-Clause |  |  |
 | Python | Pygments | 2.21.0 | BSD-2-Clause |  |  |
 | Python | PyJWT | 2.15.0 | MIT |  |  |
@@ -230,4 +238,5 @@ Each entry is in `REVIEWED_PACKAGES` in `tools/check_licenses.py`, by exact vers
 * `pandas 3.0.5`: The License field holds the BSD-3-Clause text followed by the licence texts of code pandas includes (PSF, and others that mention the GPL only as a comparison). The classifier says BSD License and the LICENSE file in the wheel is BSD-3-Clause.
 * `psycopg 3.3.5`: LGPL-3.0-only. Stays a separate, replaceable pip package that is never copied into or modified with our code. Source: https://github.com/psycopg/psycopg.
 * `psycopg-binary 3.3.5`: LGPL-3.0-only. Bundles LGPL libraries in the Linux wheel as separate, unmodified, replaceable shared files in psycopg_binary.libs: libcrypt (libxcrypt, LGPL-2.1-or-later) and libkeyutils (LGPL-2.1-or-later). Plain psycopg with a system libpq works instead. Every bundled library is listed in THIRD_PARTY_NOTICES.md.
+* `psycopg-pool 3.3.4`: LGPL-3.0-only. Unmodified, dynamically imported by Django's pool option, replaceable. Installed from PyPI as a normal package, not vendored. Source: https://github.com/psycopg/psycopg/tree/pool-3.3.4.
 * `python-dateutil 2.9.0.post0`: Metadata says only 'Dual License'. The LICENSE file in the wheel offers BSD-3-Clause or Apache-2.0, both on the allow list. Used under BSD-3-Clause.
