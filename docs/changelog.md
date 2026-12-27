@@ -6,6 +6,17 @@ title: Changelog
 
 ## Unreleased
 
+- Changed how agent senders reconnect to the indexer. Waits now grow from 2 s
+  to 120 s with random jitter, the login request has a 30 s timeout, and a
+  sender no longer exits after 5 failed logins. Before, an indexer restart
+  made a fleet of agents retry in step on a fixed schedule, and senders that
+  gave up were restarted straight away, so the login load never eased. Set
+  `reconnect_backoff` (at least 0.5 s) and `reconnect_backoff_max` (at least
+  the base, at most 3600 s) in the indexer settings to change the limits. A
+  bad value is replaced by the default with a warning. A login that has
+  already reached the indexer's login view still finishes its password check
+  and session write after the agent gives up on it. This change does not
+  alter that.
 - Fixed the crawler service so scheduled and daemon plugins start on Python 3.14.
   Child processes import the plugin after Django starts. Before, every run of the
   data retention crawler failed with `AppRegistryNotReady`, so no events were
