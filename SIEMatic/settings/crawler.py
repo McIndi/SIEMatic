@@ -22,15 +22,21 @@ CRAWLER_CONFIGS = {
         'realert_cooldown': 300,  # Seconds to prevent re-alerting same event
         'db_alias': 'default',
         'alerting_plugins': ['email_alert'],  # Alerting plugins to use for this crawler
+        # An event matches if its data contains any of these terms (case-insensitive).
+        # 'LOGIN_ERROR' is the Keycloak event type for a failed login.
+        'match_terms': ['failed login', 'LOGIN_ERROR'],
     },
+    # Test rule. It links a finding to the oldest event on every run and sends an
+    # alert, so it is off by default. To try the alert path, set 'enabled' to True
+    # and restart the crawler service. Set it back to False when you are done.
     'always_finding_crawler': {
         'name': 'always_finding_crawler',
-        'enabled': True,
+        'enabled': False,
         'type': 'scheduled',  # Run on schedule
         'schedule': '*/1 * * * *',  # Every minute (cron syntax)
         'db_alias': 'default',
         'alerting_plugins': ['email_alert'],  # Send email alerts
-        'realert_cooldown': 60 * 5,  #  Cooldown period in seconds (one hour)
+        'realert_cooldown': 60 * 5,  # Cooldown in seconds (5 minutes)
     },
     '30_day_retention_crawler': {
         'name': 'data_retention_crawler',
@@ -42,8 +48,10 @@ CRAWLER_CONFIGS = {
         'rules': [
             {
                 'split_by': 'index',
-                'allow': ['default', 'sysmon', 'security'],
-                'deny': [],
+                # No allow list: every index not denied here is kept 30 days,
+                # including indexes you add. The denied indexes have their own
+                # shorter rules below.
+                'deny': ['windows_events', 'scheduled_tasks', 'watchdog'],
             },
         ],
     },

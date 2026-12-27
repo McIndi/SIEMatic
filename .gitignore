@@ -35,3 +35,7 @@ htmlcov/
 # MkDocs build output
 /site/
 /docs/reference/openapi.yaml
+
+# Generated at release; see sbom/README.md
+sbom/siematic-python.cdx.json
+sbom/dist/

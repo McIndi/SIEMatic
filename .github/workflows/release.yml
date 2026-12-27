@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  sbom:
+    runs-on: ubuntu-latest
+    # Needs write to create the release and attach the SBOM files to it.
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.14"
+
+      - name: Build the SBOM
+        run: bash tools/build_sbom.sh
+
+      # The same files the upload names, listed without uploading anything.
+      - name: List the release assets (dry run)
+        run: bash tools/upload_release_assets.sh "$GITHUB_REF_NAME" --dry-run
+
+      # Closed-build release path. Disabled: SIEMatic has no closed build yet.
+      # Remove "if: false" when one exists. It blocks the release while the
+      # notices still have an open item. The BSL source release is not blocked.
+      - name: Block a closed build while the notices have open items
+        if: false
+        run: python tools/check_notices_open.py
+
+      - name: Attach to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/upload_release_assets.sh "$GITHUB_REF_NAME"
