@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+import atexit
 import importlib.util
 import os
 import json
@@ -165,6 +166,47 @@ DATABASES = {
         'PORT': os.getenv('DATABASE_PORT', ''),
     },
 }
+
+
+def database_pool_options(engine, max_size_text):
+    """Return Django's pool option for PostgreSQL, or None when it is off.
+
+    Without a pool the indexer opens one connection per WebSocket message.
+    CONN_MAX_AGE does not help, because each client then keeps its own
+    connection. A pool lets many clients share a few connections. Set
+    DATABASE_POOL_MAX_SIZE to 0 to turn it off. Other engines never use it.
+    """
+    if not engine.endswith('postgresql'):
+        return None
+    try:
+        max_size = int(max_size_text)
+    except ValueError:
+        raise ImproperlyConfigured(
+            'DATABASE_POOL_MAX_SIZE must be a whole number.'
+        ) from None
+    if max_size < 0:
+        raise ImproperlyConfigured('DATABASE_POOL_MAX_SIZE cannot be negative.')
+    if max_size == 0:
+        return None
+    return {'min_size': min(2, max_size), 'max_size': max_size}
+
+
+def close_database_pools():
+    """Close pooled database connections so the server sees a clean exit."""
+    from django.db import connections
+
+    for connection in connections.all(initialized_only=True):
+        if connection.settings_dict['OPTIONS'].get('pool'):
+            connection.close_pool()
+
+
+_pool_options = database_pool_options(
+    DATABASES['default']['ENGINE'],
+    os.getenv('DATABASE_POOL_MAX_SIZE', '20'),
+)
+if _pool_options:
+    DATABASES['default']['OPTIONS'] = {'pool': _pool_options}
+    atexit.register(close_database_pools)
 
 
 # Password validation

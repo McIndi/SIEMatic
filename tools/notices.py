@@ -59,6 +59,13 @@ by `python tools/notices.py --check`. Do not edit the tables by hand: run
   https://www.gnu.org/licenses/lgpl-3.0.txt and the `licenses` folder inside
   each installed package. `psycopg-binary` also bundles libpq (PostgreSQL
   licence) and OpenSSL (Apache-2.0).
+* LGPL-3.0-only: `psycopg-pool` 3.3.4, installed from PyPI as a normal
+  package. It is not modified, vendored or copied into SIEMatic code, and
+  Django's own pool option imports it, so a user can replace it. Source for
+  this release: https://github.com/psycopg/psycopg/tree/pool-3.3.4. The full
+  LGPL-3.0 and GPL-3.0 texts ship in the container image at
+  `/usr/share/licenses/siematic/` and in the release (`licenses/lgpl-3.0.txt`
+  and `licenses/gpl-3.0.txt`).
 * MPL-2.0: `certifi` and `mozilla-django-oidc` are used unmodified. Source:
   https://github.com/certifi/python-certifi and
   https://github.com/mozilla/mozilla-django-oidc. Changes to MPL files, if

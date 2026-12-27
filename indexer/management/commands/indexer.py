@@ -53,8 +53,11 @@ def build_daphne_command(
         str(max_message_size),
         '--websocket-max-frame-size',
         str(max_frame_size),
+        # Daphne turns on asyncio debug mode at -v 3. That records a stack
+        # trace for every future and cost about three quarters of the event
+        # loop time, which capped one indexer near 230 events per second.
         '-v',
-        '3',
+        '1',
         'SIEMatic.asgi:application',
     ])
     return command
@@ -124,12 +127,16 @@ class Command(BaseCommand):
         proc = subprocess.Popen(daphne_cmd, env=env)
 
         def handle_sigint(signum, frame):
-            self.stdout.write(self.style.WARNING("SIGINT received, shutting down Daphne..."))
-            logger.warning("SIGINT received, shutting down Daphne...")
+            name = signal.Signals(signum).name
+            self.stdout.write(self.style.WARNING(f"{name} received, shutting down Daphne..."))
+            logger.warning("%s received, shutting down Daphne...", name)
             proc.terminate()
             raise GracefulExit()
 
         signal.signal(signal.SIGINT, handle_sigint)
+        # `docker stop` sends SIGTERM. Without a handler the container waits
+        # ten seconds, kills this process, and Daphne never closes its pool.
+        signal.signal(signal.SIGTERM, handle_sigint)
         try:
             while True:
                 logger.debug("Daphne is running...")
@@ -140,5 +147,9 @@ class Command(BaseCommand):
                     break
                 time.sleep(1)
         except GracefulExit:
-            self.stdout.write(self.style.WARNING("Exited on SIGINT."))
+            try:
+                proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            self.stdout.write(self.style.WARNING("Exited on signal."))
 

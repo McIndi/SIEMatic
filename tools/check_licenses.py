@@ -101,6 +101,10 @@ REVIEWED_PACKAGES: dict[tuple[str, str], str] = {
         "LGPL-3.0-only. Stays a separate, replaceable pip package that is "
         "never copied into or modified with our code. Source: "
         "https://github.com/psycopg/psycopg."),
+    ("psycopg-pool", "3.3.4"): (
+        "LGPL-3.0-only. Unmodified, dynamically imported by Django's pool "
+        "option, replaceable. Installed from PyPI as a normal package, not "
+        "vendored. Source: https://github.com/psycopg/psycopg/tree/pool-3.3.4."),
     ("psycopg-binary", "3.3.5"): (
         "LGPL-3.0-only. Bundles LGPL libraries in the Linux wheel as "
         "separate, unmodified, replaceable shared files in "
