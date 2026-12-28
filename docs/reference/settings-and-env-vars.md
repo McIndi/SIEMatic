@@ -9,6 +9,7 @@ accept `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `AGENT_MAX_BATCH_AGE` | `7` | Days an agent keeps retrying or replaying a batch before it drops and counts it. The agent plugin setting of the same name takes the same unit. `INDEXER_MAX_BATCH_AGE_DAYS` must be at least this value. |
 | `DATABASE_ENGINE` | `django.db.backends.sqlite3` | Django database backend. Compose uses PostgreSQL. |
 | `DATABASE_HOST` | empty | Database server hostname. |
 | `DATABASE_NAME` | `db.sqlite3` | Database name or SQLite file path. |
