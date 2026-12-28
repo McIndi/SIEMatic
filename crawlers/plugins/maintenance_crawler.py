@@ -8,10 +8,45 @@ session row for every login, and both tables grow for ever.
 import logging
 
 from django.core.management import call_command
+from django.utils import timezone
 
 from .base import BaseCrawlerPlugin
 
 logger = logging.getLogger(__name__)
+
+# A receipt is what stops a replayed batch from being stored twice. Agents drop
+# batches older than AGENT_MAX_BATCH_AGE days, so receipts must outlive that
+# window. Below 2 times the window the crawler refuses to run. Below 3 times it
+# warns.
+MIN_RETENTION_FACTOR = 2
+WARN_RETENTION_FACTOR = 3
+
+
+def check_receipt_retention(retention_days, agent_max_batch_age_days):
+    """Raise ValueError if receipts would be deleted while agents can still replay."""
+    minimum = MIN_RETENTION_FACTOR * agent_max_batch_age_days
+    if retention_days < minimum:
+        raise ValueError(
+            f'BATCH_RECEIPT_RETENTION_DAYS={retention_days} is shorter than '
+            f'2 times AGENT_MAX_BATCH_AGE={agent_max_batch_age_days} days. '
+            f'A replayed batch could be stored twice. Use at least {minimum} days.'
+        )
+    if retention_days < WARN_RETENTION_FACTOR * agent_max_batch_age_days:
+        logger.warning(
+            'BATCH_RECEIPT_RETENTION_DAYS=%s is shorter than 3 times '
+            'AGENT_MAX_BATCH_AGE=%s days. Raise it to at least %s days.',
+            retention_days, agent_max_batch_age_days,
+            WARN_RETENTION_FACTOR * agent_max_batch_age_days,
+        )
+
+
+def clear_expired_sessions(batch_size=5000):
+    """Delete expired sessions in batches and return how many went."""
+    from django.contrib.sessions.models import Session
+    from agent.management.commands.prune_batch_receipts import delete_in_batches
+    return delete_in_batches(
+        Session.objects.filter(expire_date__lt=timezone.now()), batch_size=batch_size,
+    )
 
 
 class MaintenanceCrawler(BaseCrawlerPlugin):
@@ -19,14 +54,18 @@ class MaintenanceCrawler(BaseCrawlerPlugin):
     name = 'maintenance_crawler'
 
     def run(self):
+        from django.conf import settings
         logger.info("Running %s crawler", self.name)
         days = self.config.get('receipt_retention_days', 30)
-        # Each step is separate so a failure in one does not skip the other.
+        batch_size = self.config.get('batch_size', 5000)
         try:
-            call_command('prune_batch_receipts', days=days)
+            check_receipt_retention(days, getattr(settings, 'AGENT_MAX_BATCH_AGE', 7))
+            call_command('prune_batch_receipts', days=days, batch_size=batch_size)
         except Exception:
             logger.exception("Error pruning batch receipts in %s", self.name)
+        # Separate step so a failure above does not skip session clean-up.
         try:
-            call_command('clearsessions')
+            deleted = clear_expired_sessions(batch_size)
+            logger.info("Deleted %s expired sessions", deleted)
         except Exception:
             logger.exception("Error clearing sessions in %s", self.name)

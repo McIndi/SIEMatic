@@ -11,14 +11,17 @@ from django.utils import timezone
 from events.models import Event
 
 from .forms import FindingTriageForm
-from .models import Finding
+from .models import CrawlerLock, Finding
+from unittest import mock
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from .alerting.email_alert import EmailAlert
 from .plugins.always_finding_crawler import AlwaysFindingCrawler
 from .management.commands.run_crawlers import dotted_path, run_scheduled_plugin
 from .plugins.base import BaseCrawlerPlugin
 from .plugins.data_retention_crawler import DataRetentionCrawler
 from .plugins.failed_login_crawler import FailedLoginCrawler
-from .plugins.maintenance_crawler import MaintenanceCrawler
+from .plugins.maintenance_crawler import MaintenanceCrawler, check_receipt_retention
 from agent.models import BatchReceipt
 from django.contrib.sessions.models import Session
 from SIEMatic.settings import crawler as crawler_settings
@@ -445,10 +448,66 @@ class MaintenanceCrawlerTests(TestCase):
         )
         self.assertFalse(Session.objects.filter(pk=old_session.pk).exists())
 
+    @override_settings(AGENT_MAX_BATCH_AGE=1)
     def test_retention_setting_is_used(self):
         self.make_receipt('ten-days', 10)
         MaintenanceCrawler({'receipt_retention_days': 5}).run()
         self.assertEqual(BatchReceipt.objects.count(), 0)
+
+    def test_unsafe_retention_does_not_prune_receipts(self):
+        self.make_receipt('old', 20)
+        # 10 days is under 2 times the default 7 day agent window.
+        with self.assertLogs('crawlers.plugins.maintenance_crawler', 'ERROR'):
+            MaintenanceCrawler({'receipt_retention_days': 10}).run()
+        self.assertEqual(BatchReceipt.objects.count(), 1)
+
+    def test_check_receipt_retention_rules(self):
+        with self.assertRaises(ValueError):
+            check_receipt_retention(13, 7)
+        with self.assertLogs('crawlers.plugins.maintenance_crawler', 'WARNING'):
+            check_receipt_retention(14, 7)
+        check_receipt_retention(30, 7)
+
+    def test_run_crawlers_refuses_unsafe_retention(self):
+        configs = {'m': {'name': 'maintenance_crawler', 'receipt_retention_days': 5}}
+        with override_settings(CRAWLER_CONFIGS=configs, CRAWLER_PLUGINS=[]):
+            with self.assertRaisesRegex(CommandError, 'shorter than'):
+                call_command('run_crawlers')
+
+    def test_deletes_more_rows_than_one_batch(self):
+        for i in range(7):
+            self.make_receipt(f'old-{i}', 40)
+            self.make_session(f'expired-{i}', -3)
+        keep = self.make_receipt('new', 1)
+        live = self.make_session('live', 2)
+        MaintenanceCrawler({'receipt_retention_days': 30, 'batch_size': 3}).run()
+        self.assertEqual(list(BatchReceipt.objects.values_list('pk', flat=True)), [keep.pk])
+        self.assertEqual(list(Session.objects.values_list('pk', flat=True)), [live.pk])
+
+
+class CrawlerLockTests(TestCase):
+    def test_second_run_is_skipped_while_first_holds_lock(self):
+        self.assertTrue(CrawlerLock.acquire('job', 3600))
+        self.assertFalse(CrawlerLock.acquire('job', 3600))
+        CrawlerLock.release('job')
+        self.assertTrue(CrawlerLock.acquire('job', 3600))
+
+    def test_stale_lock_is_taken_over(self):
+        CrawlerLock.acquire('job', 3600)
+        CrawlerLock.objects.update(locked_at=timezone.now() - timedelta(hours=2))
+        self.assertTrue(CrawlerLock.acquire('job', 3600))
+
+    @mock.patch('django.setup')
+    def test_run_scheduled_plugin_skips_when_locked(self, _setup):
+        CrawlerLock.acquire('job', 3600)
+        with mock.patch.object(NoopCrawler, 'run') as run:
+            run_scheduled_plugin(dotted_path(NoopCrawler), {'name': 'noop'}, 'job')
+        run.assert_not_called()
+        CrawlerLock.release('job')
+        with mock.patch.object(NoopCrawler, 'run') as run:
+            run_scheduled_plugin(dotted_path(NoopCrawler), {'name': 'noop'}, 'job')
+        run.assert_called_once()
+        self.assertFalse(CrawlerLock.objects.filter(name='job').exists())
 
 
 class NoopCrawler(BaseCrawlerPlugin):

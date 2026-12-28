@@ -72,3 +72,37 @@ class Finding(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+
+
+class CrawlerLock(models.Model):
+    """
+    One row per scheduled crawler instance that is running now.
+
+    The row is the lock. It works across processes and hosts on any database.
+    A run that crashes leaves the row behind, so a lock older than its timeout
+    counts as free.
+    """
+    name = models.CharField(max_length=255, unique=True)
+    locked_at = models.DateTimeField()
+
+    @classmethod
+    def acquire(cls, name, timeout_seconds):
+        """Return True if this caller now holds the lock for `name`."""
+        from django.db import IntegrityError, transaction
+        from django.utils import timezone
+        from datetime import timedelta
+        now = timezone.now()
+        stale = now - timedelta(seconds=timeout_seconds)
+        # Take over an expired lock. The update is atomic, so only one caller wins.
+        if cls.objects.filter(name=name, locked_at__lt=stale).update(locked_at=now):
+            return True
+        try:
+            with transaction.atomic():
+                cls.objects.create(name=name, locked_at=now)
+        except IntegrityError:
+            return False
+        return True
+
+    @classmethod
+    def release(cls, name):
+        cls.objects.filter(name=name).delete()

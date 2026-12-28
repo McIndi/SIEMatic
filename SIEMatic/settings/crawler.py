@@ -13,6 +13,10 @@ CRAWLER_PLUGINS = [
     'crawlers.plugins.maintenance_crawler.MaintenanceCrawler',
 ]
 
+# Days an agent keeps retrying or replaying a batch before it drops it. Batch
+# receipt retention must be at least 2 times this (3 times is the safe rule).
+AGENT_MAX_BATCH_AGE = env_int('AGENT_MAX_BATCH_AGE', 7)
+
 CRAWLER_CONFIGS = {
     'failed_login_crawler': {
         'name': 'failed_login_crawler',

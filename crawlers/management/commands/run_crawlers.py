@@ -7,7 +7,8 @@ import importlib
 import multiprocessing
 import time
 from datetime import datetime, timedelta
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
+from crawlers.plugins.maintenance_crawler import check_receipt_retention
 from django.utils.module_loading import import_string
 from django.conf import settings
 import django
@@ -40,11 +41,33 @@ def run_daemon_plugin(plugin_path, config):
     logger.info("Starting daemon plugin: %s", plugin.name)
     plugin.run()
 
-def run_scheduled_plugin(plugin_path, config):
+DEFAULT_LOCK_TIMEOUT = 3600
+
+
+def run_scheduled_plugin(plugin_path, config, lock_key=None):
     """
     Run a scheduled plugin once. See run_daemon_plugin for why this takes a path.
+
+    With a lock_key, only one run per key happens at a time, across processes
+    and hosts. A run that finds the lock held is skipped. The lock expires after
+    config['lock_timeout'] seconds (default 3600) in case a run crashed.
     """
     django.setup()  # Initialize Django in child process
+    if lock_key is not None:
+        from crawlers.models import CrawlerLock
+        timeout = config.get('lock_timeout', DEFAULT_LOCK_TIMEOUT)
+        if not CrawlerLock.acquire(lock_key, timeout):
+            logger.warning("Skipping %s: the previous run is still going", lock_key)
+            return
+        try:
+            _run_scheduled(plugin_path, config)
+        finally:
+            CrawlerLock.release(lock_key)
+        return
+    _run_scheduled(plugin_path, config)
+
+
+def _run_scheduled(plugin_path, config):
     plugin_class = import_string(plugin_path)
     plugin = plugin_class(config)
     logger.info("Running scheduled plugin: %s", plugin.name)
@@ -70,6 +93,17 @@ class Command(BaseCommand):
         # Service mode
         crawler_plugins = getattr(settings, 'CRAWLER_PLUGINS', [])
         crawler_configs = getattr(settings, 'CRAWLER_CONFIGS', {})
+
+        # Refuse to start with a receipt retention that is unsafe for agent replays.
+        for instance_name, config in crawler_configs.items():
+            if config.get('enabled', True) and config.get('name') == 'maintenance_crawler':
+                try:
+                    check_receipt_retention(
+                        config.get('receipt_retention_days', 30),
+                        getattr(settings, 'AGENT_MAX_BATCH_AGE', 7),
+                    )
+                except ValueError as exc:
+                    raise CommandError(f'{instance_name}: {exc}')
 
         # Load plugin classes dynamically from configs
         plugins = {}  # plugin_name -> plugin_class
@@ -158,7 +192,7 @@ class Command(BaseCommand):
                         next_run = scheduled_next_runs.get(instance_name)
                         if next_run and now >= next_run:
                             # Spawn process for scheduled run
-                            proc = multiprocessing.Process(target=run_scheduled_plugin, args=(dotted_path(plugin_class), config))
+                            proc = multiprocessing.Process(target=run_scheduled_plugin, args=(dotted_path(plugin_class), config, instance_name))
                             proc.start()
                             scheduled_last_runs[instance_name] = now
                             # Update next run
