@@ -104,7 +104,7 @@ DEFAULT_COALESCE_MAX_EVENTS = 500
 # Indexer limits (indexer/consumers.py: INDEXER_MAX_BATCH_EVENTS, INDEXER_MAX_MESSAGE_BYTES).
 INDEXER_MAX_BATCH_EVENTS = 500
 INDEXER_MAX_MESSAGE_BYTES = 1_048_576
-DEFAULT_MAX_BATCH_AGE = 7 * 24 * 3600
+DEFAULT_MAX_BATCH_AGE_DAYS = 7
 
 
 class BatchExpired(RuntimeError):
@@ -467,11 +467,9 @@ class CheckpointedPlugin(ABC):
 
     @property
     def max_batch_age(self):
-        """Seconds. ``max_batch_age`` or ``AGENT_MAX_BATCH_AGE``, default 7 days."""
-        return float(self.config.get(
-            'max_batch_age',
-            self.config.get('AGENT_MAX_BATCH_AGE', DEFAULT_MAX_BATCH_AGE),
-        ))
+        """Seconds. Set ``AGENT_MAX_BATCH_AGE`` in days, default 7."""
+        days = float(self.config.get('AGENT_MAX_BATCH_AGE', DEFAULT_MAX_BATCH_AGE_DAYS))
+        return days * 24 * 3600
 
     def drain_spool(self, *, timeout=30):
         """Send spooled batches oldest first. Delete each file on ack.

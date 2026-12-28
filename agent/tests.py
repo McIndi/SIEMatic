@@ -1443,7 +1443,7 @@ class SpoolTests(SimpleTestCase):
         self.assertEqual(len(plugin.spool), 0)
 
     def test_max_age_setting_is_honoured(self):
-        plugin = self.make(coalesce_max_events=1, max_batch_age=60)
+        plugin = self.make(coalesce_max_events=1, AGENT_MAX_BATCH_AGE=60 / 86400)
         plugin.submit_events('t', [{'n': 1}], cursor='1')
         self._age_file(plugin, 61)
         plugin.drain_spool(timeout=0.1)
@@ -1460,7 +1460,7 @@ class SpoolTests(SimpleTestCase):
         self.assertEqual(plugin.spool.dropped_batches, 0)
 
     def test_batch_that_ages_out_while_retrying_is_dropped(self):
-        plugin = self.make(coalesce_max_events=1, max_batch_age=60)
+        plugin = self.make(coalesce_max_events=1, AGENT_MAX_BATCH_AGE=60 / 86400)
         plugin.submit_events('t', [{'n': 1}], cursor='1')
         self._age_file(plugin, 59.99)
         batch_id = plugin.spool.pending()[0][1]['batch_id']
