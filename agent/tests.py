@@ -1001,6 +1001,37 @@ class CheckpointedPluginTests(SimpleTestCase):
         self.assertEqual(first['_target'], 'keycloak:realm-a')
         self.assertEqual(first['agent_id'], 'shipper-keycloak')
 
+    def test_busy_nack_waits_retry_after_plus_jitter(self):
+        batch = build_batch(
+            agent=self.plugin.agent,
+            target='keycloak:realm-a',
+            cursor='cursor-1',
+            events=[{'id': 'event-1'}],
+            record_identities=['event-1'],
+        )
+        self.ack_queue.put({
+            'target': batch['_target'],
+            'batch_id': batch['batch_id'],
+            'status': 'nack',
+            'error': 'busy',
+            'retryable': True,
+            'retry_after': 4.0,
+        })
+        self.ack_queue.put({
+            'target': batch['_target'],
+            'batch_id': batch['batch_id'],
+            'status': 'ack',
+            'cursor': batch['cursor'],
+        })
+
+        with patch.object(self.plugin.stop_event, 'wait', return_value=False) as wait:
+            acknowledgement = self.plugin.deliver_batch(batch, timeout=0.1)
+
+        self.assertEqual(acknowledgement['status'], 'ack')
+        waited = wait.call_args.args[0]
+        self.assertGreaterEqual(waited, 4.0)
+        self.assertLessEqual(waited, 6.0)
+
     def test_nack_requeues_the_identical_retained_batch(self):
         batch = build_batch(
             agent=self.plugin.agent,

@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import queue
+import random
 import time
 from abc import ABC, abstractmethod
 from threading import Lock
@@ -180,6 +181,17 @@ class CheckpointedPlugin(ABC):
                         * (2 ** (retry_attempt - 1)),
                         float(self.config.get('retry_backoff_max', 30.0)),
                     )
+                    if (
+                        acknowledgement is not None
+                        and acknowledgement.get('error') == 'busy'
+                    ):
+                        # The indexer is full. Honour its hint and add jitter
+                        # so a fleet does not retry in the same moment.
+                        try:
+                            hint = float(acknowledgement.get('retry_after', backoff))
+                        except (TypeError, ValueError):
+                            hint = backoff
+                        backoff = max(0.0, min(hint, 60.0)) * random.uniform(1.0, 1.5)
                     if self.stop_event.wait(backoff):
                         break
                     break
