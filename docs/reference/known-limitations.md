@@ -35,6 +35,39 @@ delivery, so it can lose events even when the indexer is healthy. The `tail`,
 `watchdog`, `linux_schedulers`, `macos_launchd`, and `windows_scheduled_tasks`
 plugins have the same limit. See the [Pilot guide](../operations/pilot-guide.md).
 
+### Agent spool settings
+
+The agent has a disk spool and batching for checkpointed plugins. No shipped
+plugin uses it yet, so the limit above still applies. These settings go in the
+plugin config.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `delivery` | `legacy` | `typed` writes batches to the spool and waits for an ack. `legacy` sends plain events with no ack. |
+| `spool_max_bytes` | 52428800 (50 MB) | Size cap for the spool of one plugin. |
+| `spool_dir` | `~/.siematic/state/spool/<agent id>/<plugin class>` | Where batch files are kept. |
+| `coalesce_seconds` | 10 | Longest wait before a batch is written. Adds up to 10 s of delay. |
+| `coalesce_max_events` | 500 | Event count that writes a batch at once. |
+| `AGENT_MAX_BATCH_AGE` | 7 | Days. A spooled or retried batch older than this is dropped and counted with the spool drops. `windows_event_log` is exempt: it stops reading instead. |
+
+Each batch holds at most 500 events and fits the indexer message limit (1 MiB
+by default, `max_message_bytes`). A plugin must call `service()` or
+`flush_due()` at least once a second, so a quiet plugin still sends after 10 s.
+
+At a full spool the agent drops the oldest batch, counts it, and sends one
+`collection_status` event (`source` `agent_spool`) with `dropped_batches` and
+`dropped_events`. The counts are saved on disk and cleared only after the
+status event is queued. A batch larger than the whole spool is counted as
+dropped and never evicts older batches. A write that fails, such as a full
+disk, keeps the pending batches as they are. A corrupt spool file is moved
+aside (`.corrupt`) and the other batches still replay.
+
+A plugin that reads a log which keeps its own history, such as
+`windows_event_log`, never drops. It stops reading until the spool has room.
+
+Spooled batches survive an agent restart and are sent again with the same batch
+ids. A `kill -9` can lose the one batch being written at that moment.
+
 ## Deployment and tenancy
 
 - SIEMatic does not include a worker-node inventory model or database-backed
