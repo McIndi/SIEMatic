@@ -39,6 +39,9 @@ jobs:
       - name: Check environment variable reference
         run: python tools/docs/check_env_reference.py
 
+      - name: Check delivery limitation text
+        run: python tools/docs/check_delivery_limitation.py
+
       - name: Build documentation
         run: mkdocs build --strict
 
