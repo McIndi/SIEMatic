@@ -34,6 +34,7 @@ accept `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
 | `EMAIL_USE_TLS` | `False` | Upgrade the SMTP connection with STARTTLS. Mutually exclusive with `EMAIL_USE_SSL`. |
 | `INDEXER_CA_BUNDLE` | empty | CA certificate bundle used by agents to verify the indexer. |
 | `INDEXER_HOSTNAME` | `localhost` | Indexer hostname used by agent and indexer role settings. |
+| `INDEXER_MAX_INFLIGHT_BATCHES` | `8` | Most typed batches the indexer writes at once. When all slots are busy it answers `nack` with `error: busy` and `retry_after` (seconds) and does not queue. Agents wait that long, plus jitter, then resend the same batch. |
 | `INDEXER_MODE` | unset | Selects the indexer's minimal URL configuration and disables the debug toolbar. |
 | `INDEXER_PASSWORD` | none | Password used by an agent to authenticate to the indexer. |
 | `INDEXER_PORT` | `8000` | Indexer port; Compose normally overrides this. |

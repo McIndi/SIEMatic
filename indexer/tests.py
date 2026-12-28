@@ -613,3 +613,67 @@ class CheckpointProtocolTests(TransactionTestCase):
         checkpoint = Checkpoint.objects.get(target='keycloak:realm-a')
         self.assertEqual(checkpoint.cursor, self.batch['cursor'])
         self.assertEqual(checkpoint.events_delivered, 1)
+
+    @override_settings(INDEXER_MAX_INFLIGHT_BATCHES=8)
+    def test_inflight_cap_answers_busy_and_every_batch_lands_once(self):
+        import threading
+        import time
+        from indexer import consumers
+
+        real = consumers._persist_typed_batch
+        lock = threading.Lock()
+        state = {'now': 0, 'peak': 0}
+
+        def slow_persist(agent_pk, payload):
+            with lock:
+                state['now'] += 1
+                state['peak'] = max(state['peak'], state['now'])
+            try:
+                time.sleep(0.2)
+                return real(agent_pk, payload)
+            finally:
+                with lock:
+                    state['now'] -= 1
+
+        senders = 30
+        busy_seen = []
+
+        async def sender(n):
+            communicator = WebsocketCommunicator(EventConsumer.as_asgi(), '/indexer/')
+            communicator.scope['user'] = self.user
+            communicator.scope['client'] = ('192.0.2.10', 4321)
+            connected, _ = await communicator.connect()
+            self.assertTrue(connected)
+            agent_id = f'shipper-{n}'
+            target = f'keycloak:realm-{n}'
+            await communicator.send_json_to({
+                'type': 'resume',
+                'agent': {'agent_id': agent_id, 'hostname': f'h{n}', 'version': '1'},
+                'targets': [target],
+            })
+            await communicator.receive_json_from()
+            batch = dict(self.batch)
+            batch.update(agent_id=agent_id, target=target, batch_id=f'b-{n}')
+            batch['events'] = [dict(batch['events'][0], event_id=f'e-{n}')]
+            while True:
+                await communicator.send_json_to(batch)
+                reply = await communicator.receive_json_from(timeout=10)
+                if reply['type'] == 'ack':
+                    break
+                self.assertEqual(reply['error'], 'busy')
+                self.assertTrue(reply['retryable'])
+                self.assertGreater(reply['retry_after'], 0)
+                busy_seen.append(reply)
+                await asyncio.sleep(reply['retry_after'])
+            await communicator.disconnect()
+
+        async def exercise():
+            await asyncio.gather(*(sender(n) for n in range(senders)))
+
+        with patch.object(consumers, '_persist_typed_batch', slow_persist):
+            async_to_sync(exercise)()
+
+        self.assertLessEqual(state['peak'], 8)
+        self.assertGreaterEqual(len(busy_seen), 1)
+        self.assertEqual(Event.objects.count(), senders)
+        self.assertEqual(BatchReceipt.objects.count(), senders)
