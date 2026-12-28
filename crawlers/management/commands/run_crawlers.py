@@ -122,7 +122,7 @@ class Command(BaseCommand):
                 try:
                     check_receipt_retention(
                         config.get('receipt_retention_days', 30),
-                        getattr(settings, 'AGENT_MAX_BATCH_AGE', 7),
+                        getattr(settings, 'INDEXER_MAX_BATCH_AGE_DAYS', 7),
                     )
                 except ValueError as exc:
                     raise CommandError(f'{instance_name}: {exc}')

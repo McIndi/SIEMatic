@@ -14,29 +14,29 @@ from .base import BaseCrawlerPlugin
 
 logger = logging.getLogger(__name__)
 
-# A receipt is what stops a replayed batch from being stored twice. Agents drop
-# batches older than AGENT_MAX_BATCH_AGE days, so receipts must outlive that
-# window. Below 2 times the window the crawler refuses to run. Below 3 times it
-# warns.
-MIN_RETENTION_FACTOR = 2
-WARN_RETENTION_FACTOR = 3
+# A receipt is what stops a replayed batch from being stored twice. The
+# indexer refuses a batch older than INDEXER_MAX_BATCH_AGE_DAYS, so a receipt
+# only has to outlive that window. Retention must be at least the window plus
+# this margin, and a warning is logged below twice the window.
+MARGIN_DAYS = 1
+WARN_RETENTION_FACTOR = 2
 
 
-def check_receipt_retention(retention_days, agent_max_batch_age_days):
-    """Raise ValueError if receipts would be deleted while agents can still replay."""
-    minimum = MIN_RETENTION_FACTOR * agent_max_batch_age_days
+def check_receipt_retention(retention_days, indexer_max_batch_age_days):
+    """Raise ValueError if receipts would be deleted while the indexer still accepts replays."""
+    window = indexer_max_batch_age_days
+    minimum = window + MARGIN_DAYS
     if retention_days < minimum:
         raise ValueError(
             f'BATCH_RECEIPT_RETENTION_DAYS={retention_days} is shorter than '
-            f'2 times AGENT_MAX_BATCH_AGE={agent_max_batch_age_days} days. '
+            f'INDEXER_MAX_BATCH_AGE_DAYS={window} plus {MARGIN_DAYS} day. '
             f'A replayed batch could be stored twice. Use at least {minimum} days.'
         )
-    if retention_days < WARN_RETENTION_FACTOR * agent_max_batch_age_days:
+    if retention_days < WARN_RETENTION_FACTOR * window:
         logger.warning(
-            'BATCH_RECEIPT_RETENTION_DAYS=%s is shorter than 3 times '
-            'AGENT_MAX_BATCH_AGE=%s days. Raise it to at least %s days.',
-            retention_days, agent_max_batch_age_days,
-            WARN_RETENTION_FACTOR * agent_max_batch_age_days,
+            'BATCH_RECEIPT_RETENTION_DAYS=%s is shorter than 2 times '
+            'INDEXER_MAX_BATCH_AGE_DAYS=%s days. Raise it to at least %s days.',
+            retention_days, window, WARN_RETENTION_FACTOR * window,
         )
 
 
@@ -60,7 +60,7 @@ class MaintenanceCrawler(BaseCrawlerPlugin):
         days = self.config.get('receipt_retention_days', 30)
         batch_size = self.config.get('batch_size', 5000)
         try:
-            check_receipt_retention(days, getattr(settings, 'AGENT_MAX_BATCH_AGE', 7))
+            check_receipt_retention(days, getattr(settings, 'INDEXER_MAX_BATCH_AGE_DAYS', 7))
             call_command('prune_batch_receipts', days=days, batch_size=batch_size)
         except Exception:
             logger.exception("Error pruning batch receipts in %s", self.name)

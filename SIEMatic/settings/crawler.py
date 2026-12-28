@@ -13,9 +13,9 @@ CRAWLER_PLUGINS = [
     'crawlers.plugins.maintenance_crawler.MaintenanceCrawler',
 ]
 
-# Days an agent keeps retrying or replaying a batch before it drops it. Batch
-# receipt retention must be at least 2 times this (3 times is the safe rule).
-AGENT_MAX_BATCH_AGE = env_int('AGENT_MAX_BATCH_AGE', 7)
+# Oldest batch the indexer stores, in days. Batch receipt retention is checked
+# against it. The same setting is read by the indexer; the default matches.
+INDEXER_MAX_BATCH_AGE_DAYS = env_int('INDEXER_MAX_BATCH_AGE_DAYS', 7)
 
 CRAWLER_CONFIGS = {
     'failed_login_crawler': {

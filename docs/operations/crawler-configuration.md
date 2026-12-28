@@ -54,6 +54,11 @@ Plugin-specific keys, including retention `rules`, are passed through unchanged.
 An event whose data contains any term gives a finding. The default is
 `["failed login", "LOGIN_ERROR"]`, which covers Keycloak login errors.
 
+`maintenance_crawler` is enabled by default and runs daily. It takes
+`receipt_retention_days`, which the default config reads from
+`BATCH_RECEIPT_RETENTION_DAYS` (30 if unset). See
+[Data retention](data-retention.md#batch-receipts-and-sessions).
+
 `always_finding_crawler` is a test rule. It creates a finding on the oldest event
 every time it runs and sends an alert, so it ships with `"enabled": False`. To
 test alert delivery, set `"enabled": True` for it in `CRAWLER_CONFIGS` and

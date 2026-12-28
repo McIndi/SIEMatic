@@ -61,3 +61,38 @@ eligible if it matches the same cutoff and rules.
 The retention crawler deletes an eligible event and all findings linked to that
 event. It does not delete an event immediately after a status change. The next
 applicable retention run deletes the event.
+
+## Batch receipts and sessions
+
+Agents that ship in typed batches leave one receipt row per batch. Each login
+leaves one session row. Both tables would grow for ever, so the
+`maintenance_crawler` instance cleans them once a day at 03:17.
+
+- It deletes batch receipts older than `BATCH_RECEIPT_RETENTION_DAYS`. The
+  default is 30 days.
+- It deletes expired sessions.
+
+A receipt is what makes a replayed batch safe. If an agent replays a batch
+after its receipt is deleted, the indexer would store the events again. The
+indexer refuses any batch older than `INDEXER_MAX_BATCH_AGE_DAYS` (default 7)
+with a final `batch_too_old` answer. So receipts only need to outlive that
+window.
+
+- Keep `BATCH_RECEIPT_RETENTION_DAYS` at least 2 times
+  `INDEXER_MAX_BATCH_AGE_DAYS`. The defaults, 30 and 7, follow this rule.
+- Below 2 times, the crawler logs a warning on each run.
+- Below the window plus 1 day, `run_crawlers` refuses to start and the
+  maintenance crawler does not prune receipts.
+
+The crawler deletes in batches of 5,000 rows, so a large backlog does not lock
+the table. Each scheduled crawler instance runs one at a time across all
+crawler processes and hosts. If a run is still going when the next one is due,
+the new run is skipped. A running crawler renews its lock every third of
+`lock_timeout` seconds (default 3600). A lock from a crashed run expires after
+that time. Only the run that holds a lock can release it.
+
+To run the clean-up by hand:
+
+```bash
+python manage.py prune_batch_receipts --days 30 --settings SIEMatic.settings.crawler
+```

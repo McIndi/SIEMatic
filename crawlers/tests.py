@@ -448,7 +448,7 @@ class MaintenanceCrawlerTests(TestCase):
         )
         self.assertFalse(Session.objects.filter(pk=old_session.pk).exists())
 
-    @override_settings(AGENT_MAX_BATCH_AGE=1)
+    @override_settings(INDEXER_MAX_BATCH_AGE_DAYS=1)
     def test_retention_setting_is_used(self):
         self.make_receipt('ten-days', 10)
         MaintenanceCrawler({'receipt_retention_days': 5}).run()
@@ -456,17 +456,28 @@ class MaintenanceCrawlerTests(TestCase):
 
     def test_unsafe_retention_does_not_prune_receipts(self):
         self.make_receipt('old', 20)
-        # 10 days is under 2 times the default 7 day agent window.
+        # 7 days is not above the default 7 day indexer window plus 1 day.
         with self.assertLogs('crawlers.plugins.maintenance_crawler', 'ERROR'):
-            MaintenanceCrawler({'receipt_retention_days': 10}).run()
+            MaintenanceCrawler({'receipt_retention_days': 7}).run()
         self.assertEqual(BatchReceipt.objects.count(), 1)
 
     def test_check_receipt_retention_rules(self):
         with self.assertRaises(ValueError):
-            check_receipt_retention(13, 7)
+            check_receipt_retention(7, 7)
         with self.assertLogs('crawlers.plugins.maintenance_crawler', 'WARNING'):
-            check_receipt_retention(14, 7)
-        check_receipt_retention(30, 7)
+            check_receipt_retention(8, 7)  # window plus 1 day is the minimum
+        check_receipt_retention(14, 7)
+
+    @override_settings(INDEXER_MAX_BATCH_AGE_DAYS=20)
+    def test_retention_is_checked_against_the_indexer_window(self):
+        self.make_receipt('old', 40)
+        # 30 days is fine for 7 but not for a 30 day indexer window.
+        with override_settings(INDEXER_MAX_BATCH_AGE_DAYS=30):
+            with self.assertLogs('crawlers.plugins.maintenance_crawler', 'ERROR'):
+                MaintenanceCrawler({'receipt_retention_days': 30}).run()
+        self.assertEqual(BatchReceipt.objects.count(), 1)
+        MaintenanceCrawler({'receipt_retention_days': 30}).run()
+        self.assertEqual(BatchReceipt.objects.count(), 0)
 
     def test_run_crawlers_refuses_unsafe_retention(self):
         configs = {'m': {'name': 'maintenance_crawler', 'receipt_retention_days': 5}}
