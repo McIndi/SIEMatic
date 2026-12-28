@@ -19,6 +19,20 @@ title: Known Limitations
 - Dashboard sharing, versioned export/import, and packaged example dashboards or
   search packs are not provided.
 
+## Agent event delivery
+
+<!-- delivery-limitation:start -->
+The four default agent plugins are at-most-once: `sysmon`, `network_security`,
+`host_security_posture`, and `windows_event_log`. Expect gaps when the indexer
+is slow or restarts, up to 40 percent of metrics at 3x load.
+<!-- delivery-limitation:end -->
+
+The agent does not wait for the indexer to confirm these events, so it does not
+resend lost ones. The `windows_event_log` plugin saves its position before
+delivery, so it can lose events even when the indexer is healthy. The `tail`,
+`watchdog`, `linux_schedulers`, `macos_launchd`, and `windows_scheduled_tasks`
+plugins have the same limit. See the [Pilot guide](../operations/pilot-guide.md).
+
 ## Deployment and tenancy
 
 - SIEMatic does not include a worker-node inventory model or database-backed
