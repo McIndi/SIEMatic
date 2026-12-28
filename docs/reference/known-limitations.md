@@ -59,7 +59,9 @@ At a full spool the agent drops the oldest batch, counts it, and sends one
 status event is queued. A batch larger than the whole spool is counted as
 dropped and never evicts older batches. A write that fails, such as a full
 disk, keeps the pending batches as they are. A corrupt spool file is moved
-aside (`.corrupt`) and the other batches still replay. A plugin that reads a log which keeps its own history, such as
+aside (`.corrupt`) and the other batches still replay.
+
+A plugin that reads a log which keeps its own history, such as
 `windows_event_log`, never drops. It stops reading until the spool has room.
 
 Spooled batches survive an agent restart and are sent again with the same batch
