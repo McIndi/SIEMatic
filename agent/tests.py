@@ -5,6 +5,7 @@ import logging
 import tempfile
 import socket
 import json
+import os
 from datetime import timedelta
 from io import StringIO
 from pathlib import Path
@@ -1299,10 +1300,13 @@ class SpoolTests(SimpleTestCase):
         plugin = self.make(
             NeverDropPlugin, coalesce_max_events=1, spool_max_bytes=700
         )
-        results = [
-            plugin.submit_events('t', [{'n': n, 'pad': 'x' * 300}], cursor=n)
-            for n in range(4)
-        ]
+        results = []
+        for n in range(4):
+            results.append(
+                plugin.submit_events('t', [{'n': n, 'pad': 'x' * 300}], cursor=n)
+            )
+            if not results[-1]:
+                break
         self.assertTrue(results[0])
         self.assertFalse(results[-1])
         self.assertEqual(plugin.spool.dropped_batches, 0)
@@ -1315,6 +1319,109 @@ class SpoolTests(SimpleTestCase):
             plugin.spool.remove(name)
         self.assertTrue(plugin.flush_due())
         self.assertNotIn('t', plugin._buffers)
+
+    # Review round 1: oversize, write failure, corrupt files, chunks, counters.
+
+    def small_batch(self, n, pad=10):
+        return {'batch_id': f'b{n}', '_target': 't', 'cursor': str(n),
+                'events': [{'pad': 'x' * pad}]}
+
+    def test_oversize_batch_is_rejected_before_any_eviction(self):
+        from agent.plugins.base import BatchSpool, BatchTooLarge
+        for drop in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                spool = BatchSpool(directory, 500)
+                self.assertTrue(spool.add(self.small_batch(1, 50), drop_oldest=drop))
+                before = [b['batch_id'] for _, b in spool.pending()]
+                with self.assertRaises(BatchTooLarge):
+                    spool.add(self.small_batch(2, 1100), drop_oldest=drop)
+                self.assertEqual([b['batch_id'] for _, b in spool.pending()], before)
+                self.assertEqual(spool.dropped_batches, 0)
+
+    def test_write_failure_keeps_pending_batches_and_removes_temp_file(self):
+        import errno
+        from agent.plugins.base import BatchSpool
+        for drop in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                spool = BatchSpool(directory, 600)
+                spool.add(self.small_batch(1, 150), drop_oldest=drop)
+                spool.add(self.small_batch(2, 150), drop_oldest=drop)
+                before = [b['batch_id'] for _, b in spool.pending()]
+                size = spool.total_bytes()
+                with patch('agent.plugins.base.os.fsync',
+                           side_effect=OSError(errno.ENOSPC, 'full')):
+                    self.assertFalse(spool.add(self.small_batch(3, 150), drop_oldest=drop))
+                self.assertEqual([b['batch_id'] for _, b in spool.pending()], before)
+                self.assertEqual(spool.total_bytes(), size)
+                self.assertEqual(spool.dropped_batches, 0)
+                self.assertEqual(
+                    [n for n in os.listdir(directory) if n.endswith('.tmp')], []
+                )
+
+    def test_corrupt_final_file_does_not_block_replay(self):
+        plugin = self.make(coalesce_max_events=1)
+        for number in range(2):
+            plugin.submit_events('t', [{'n': number}], cursor=str(number))
+        good = [b['batch_id'] for _, b in plugin.spool.pending()]
+        Path(self._tmp.name, '000000000099.batch').write_text('{"bat', encoding='utf-8')
+        rebuilt = self.make()
+        for batch_id in good:
+            rebuilt.ack_queue.put({'target': 't', 'batch_id': batch_id, 'status': 'ack'})
+        rebuilt.drain_spool(timeout=1)
+        sent = []
+        while not rebuilt.event_queue.empty():
+            sent.append(rebuilt.event_queue.get_nowait()['batch_id'])
+        self.assertEqual(sent, good)
+        self.assertEqual(rebuilt.spool.corrupt_batches, 1)
+        self.assertTrue(Path(self._tmp.name, '000000000099.batch.corrupt').exists())
+
+    def test_big_submit_is_split_by_count_and_by_size(self):
+        plugin = self.make(spool_max_bytes=100 * 1024 * 1024)
+        plugin.submit_events('t', [{'n': n} for n in range(1250)], cursor='c')
+        plugin.flush_due(force=True)
+        sizes = [len(b['events']) for _, b in plugin.spool.pending()]
+        self.assertEqual(sum(sizes), 1250)
+        self.assertTrue(all(0 < n <= 500 for n in sizes))
+
+        big = self.make(spool_dir=self._tmp.name + '-big', spool_max_bytes=100 * 1024 * 1024)
+        self.addCleanup(lambda: __import__('shutil').rmtree(big.config['spool_dir'], True))
+        big.submit_events('t', [{'pad': 'x' * 300_000} for _ in range(8)], cursor='c')
+        big.flush_due(force=True)
+        batches = [b for _, b in big.spool.pending()]
+        self.assertGreater(len(batches), 1)
+        self.assertEqual(sum(len(b['events']) for b in batches), 8)
+        for batch in batches:
+            self.assertLess(len(json.dumps(batch).encode('utf-8')), 1_048_576)
+
+    def test_quiet_plugin_flushes_after_ten_seconds_via_service(self):
+        plugin = self.make()
+        plugin.submit_events('t', [{'n': 1}], cursor='c')
+        self.assertEqual(len(plugin.spool), 0)
+        self.now = 10.0
+        with patch.object(plugin, 'drain_spool') as drain:
+            plugin.service()
+        self.assertEqual(len(plugin.spool), 1)
+        drain.assert_called_once()
+
+    def test_drop_counters_survive_restart_and_clear_only_after_status_queued(self):
+        plugin = self.make(coalesce_max_events=1, spool_max_bytes=1500)
+        for number in range(10):
+            plugin.submit_events('t', [{'n': number, 'pad': 'x' * 300}], cursor=str(number))
+        dropped = plugin.spool.dropped_events
+        self.assertGreater(dropped, 0)
+        del plugin
+
+        rebuilt = self.make(spool_max_bytes=1500)
+        self.assertEqual(rebuilt.spool.unreported_drops(), (dropped, dropped))
+        # Queue is full and the plugin is stopping: the status event is not queued.
+        rebuilt.event_queue = Queue(maxsize=1)
+        rebuilt.event_queue.put({'busy': True})
+        rebuilt.stop_event.set()
+        with self.assertRaises(RuntimeError):
+            rebuilt.drain_spool(timeout=0.01)
+        self.assertEqual(rebuilt.spool.unreported_drops(), (dropped, dropped))
+        again = self.make(spool_max_bytes=1500)
+        self.assertEqual(again.spool.unreported_drops(), (dropped, dropped))
 
 
 class WatchdogPluginTests(SimpleTestCase):

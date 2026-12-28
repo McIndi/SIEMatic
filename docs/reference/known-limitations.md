@@ -49,9 +49,17 @@ plugin config.
 | `coalesce_seconds` | 10 | Longest wait before a batch is written. Adds up to 10 s of delay. |
 | `coalesce_max_events` | 500 | Event count that writes a batch at once. |
 
+Each batch holds at most 500 events and fits the indexer message limit (1 MiB
+by default, `max_message_bytes`). A plugin must call `service()` or
+`flush_due()` at least once a second, so a quiet plugin still sends after 10 s.
+
 At a full spool the agent drops the oldest batch, counts it, and sends one
 `collection_status` event (`source` `agent_spool`) with `dropped_batches` and
-`dropped_events`. A plugin that reads a log which keeps its own history, such as
+`dropped_events`. The counts are saved on disk and cleared only after the
+status event is queued. A batch larger than the whole spool is counted as
+dropped and never evicts older batches. A write that fails, such as a full
+disk, keeps the pending batches as they are. A corrupt spool file is moved
+aside (`.corrupt`) and the other batches still replay. A plugin that reads a log which keeps its own history, such as
 `windows_event_log`, never drops. It stops reading until the spool has room.
 
 Spooled batches survive an agent restart and are sent again with the same batch

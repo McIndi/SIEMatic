@@ -3,12 +3,15 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import queue
 import re
 import time
 from abc import ABC, abstractmethod
 from threading import Lock
+
+logger = logging.getLogger(__name__)
 
 
 class PermanentDeliveryError(RuntimeError):
@@ -98,13 +101,23 @@ def fetch_checkpoints(indexer_cfg, credentials, targets, agent):
 DEFAULT_SPOOL_MAX_BYTES = 50 * 1024 * 1024
 DEFAULT_COALESCE_SECONDS = 10.0
 DEFAULT_COALESCE_MAX_EVENTS = 500
+# Indexer limits (indexer/consumers.py: INDEXER_MAX_BATCH_EVENTS, INDEXER_MAX_MESSAGE_BYTES).
+INDEXER_MAX_BATCH_EVENTS = 500
+INDEXER_MAX_MESSAGE_BYTES = 1_048_576
+
+
+class BatchTooLarge(ValueError):
+    """One batch is larger than the whole spool."""
 
 
 class BatchSpool:
     """Whole batches on disk, one file each, oldest first.
 
     A file is written to a temporary name and renamed, so a reader never sees
-    half a batch. A kill -9 during the write loses only that one batch.
+    half a batch. A kill -9 during the write loses only that one batch. A write
+    that fails (for example a full disk) changes nothing: pending batches and
+    byte counts stay as they were and the temporary file is removed. Drop
+    counters are kept in ``counters.json`` so they survive a restart.
     """
 
     def __init__(self, directory, max_bytes):
@@ -116,16 +129,43 @@ class BatchSpool:
                 os.remove(os.path.join(directory, name))
         names = self._names()
         self._next = int(names[-1].split('.')[0]) + 1 if names else 1
-        self.dropped_batches = 0
-        self.dropped_events = 0
-        self._reported_batches = 0
-        self._reported_events = 0
+        self.corrupt_batches = 0
+        counters = {}
+        try:
+            with open(self._path('counters.json'), encoding='utf-8') as handle:
+                counters = json.load(handle)
+        except (OSError, ValueError):
+            pass
+        self.dropped_batches = int(counters.get('dropped_batches', 0))
+        self.dropped_events = int(counters.get('dropped_events', 0))
+        self._reported_batches = int(counters.get('reported_batches', 0))
+        self._reported_events = int(counters.get('reported_events', 0))
 
     def _names(self):
         return sorted(n for n in os.listdir(self.directory) if n.endswith('.batch'))
 
     def _path(self, name):
         return os.path.join(self.directory, name)
+
+    def _save_counters(self):
+        temporary = self._path('counters.json.tmp')
+        try:
+            with open(temporary, 'w', encoding='utf-8') as handle:
+                json.dump({
+                    'dropped_batches': self.dropped_batches,
+                    'dropped_events': self.dropped_events,
+                    'reported_batches': self._reported_batches,
+                    'reported_events': self._reported_events,
+                }, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, self._path('counters.json'))
+        except OSError:
+            logger.exception('Could not save spool counters in %s', self.directory)
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
 
     def total_bytes(self):
         return sum(os.path.getsize(self._path(n)) for n in self._names())
@@ -140,35 +180,81 @@ class BatchSpool:
         with open(self._path(name), encoding='utf-8') as handle:
             return json.load(handle)
 
+    def _quarantine(self, name):
+        self.corrupt_batches += 1
+        logger.error('Corrupt spool file %s in %s, moved aside', name, self.directory)
+        try:
+            os.replace(self._path(name), self._path(name + '.corrupt'))
+        except OSError:
+            logger.exception('Could not move corrupt spool file %s', name)
+
     def pending(self):
-        """Return (name, batch) pairs, oldest first."""
-        return [(name, self.load(name)) for name in self._names()]
+        """Return (name, batch) pairs, oldest first. Corrupt files are skipped."""
+        result = []
+        for name in self._names():
+            try:
+                batch = self.load(name)
+                if not isinstance(batch, dict) or 'batch_id' not in batch:
+                    raise ValueError('not a batch')
+            except (OSError, ValueError):
+                self._quarantine(name)
+                continue
+            result.append((name, batch))
+        return result
+
+    def count_dropped(self, batches, events):
+        self.dropped_batches += batches
+        self.dropped_events += events
+        self._save_counters()
 
     def _drop_oldest(self):
         name = self._names()[0]
+        events = 0
         try:
-            self.dropped_events += len(self.load(name).get('events', []))
-        except (OSError, ValueError):
+            events = len(self.load(name).get('events', []))
+        except (OSError, ValueError, AttributeError):
             pass
-        self.dropped_batches += 1
         os.remove(self._path(name))
+        self.dropped_batches += 1
+        self.dropped_events += events
 
     def add(self, batch, *, drop_oldest=True):
-        """Write a batch. Return False when it does not fit and may not drop."""
+        """Write a batch. Return False when it cannot be stored now.
+
+        Raises BatchTooLarge, before touching anything, when the batch alone is
+        bigger than the cap. In drop mode the oldest batches are removed only
+        after the new file is safely in place.
+        """
         data = json.dumps(batch, ensure_ascii=False).encode('utf-8')
-        if drop_oldest:
-            while self._names() and self.total_bytes() + len(data) > self.max_bytes:
-                self._drop_oldest()
-        elif self._names() and self.total_bytes() + len(data) > self.max_bytes:
+        if len(data) > self.max_bytes:
+            raise BatchTooLarge(f'batch is {len(data)} bytes, spool cap is {self.max_bytes}')
+        if not drop_oldest and self._names() and (
+            self.total_bytes() + len(data) > self.max_bytes
+        ):
             return False
         name = f'{self._next:012d}.batch'
-        self._next += 1
         temporary = self._path(name + '.tmp')
-        with open(temporary, 'wb') as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, self._path(name))
+        try:
+            with open(temporary, 'wb') as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, self._path(name))
+        except OSError:
+            logger.exception('Could not write spool file %s', name)
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+            return False
+        self._next += 1
+        if drop_oldest:
+            dropped = False
+            while len(self._names()) > 1 and self.total_bytes() > self.max_bytes:
+                self._drop_oldest()
+                dropped = True
+            if dropped:
+                self._save_counters()
         return True
 
     def remove(self, name):
@@ -177,13 +263,18 @@ class BatchSpool:
         except FileNotFoundError:
             pass
 
-    def take_unreported_drops(self):
-        """Return (batches, events) dropped since the last call."""
-        batches = self.dropped_batches - self._reported_batches
-        events = self.dropped_events - self._reported_events
-        self._reported_batches = self.dropped_batches
-        self._reported_events = self.dropped_events
-        return batches, events
+    def unreported_drops(self):
+        """Return (batches, events) dropped and not yet reported."""
+        return (
+            self.dropped_batches - self._reported_batches,
+            self.dropped_events - self._reported_events,
+        )
+
+    def mark_reported(self, batches, events):
+        """Call after the status event is safely queued."""
+        self._reported_batches += batches
+        self._reported_events += events
+        self._save_counters()
 
 
 class CheckpointedPlugin(ABC):
@@ -247,8 +338,15 @@ class CheckpointedPlugin(ABC):
         """Hand events to delivery. Return False if the caller must stop reading.
 
         Legacy: put each event on the queue, no acknowledgement.
-        Typed: buffer per target, then write one batch to the spool every
-        ``coalesce_seconds`` or ``coalesce_max_events`` events.
+        Typed: buffer per target, then write batches to the spool every
+        ``coalesce_seconds`` or ``coalesce_max_events`` events. Each batch holds
+        at most 500 events and fits the indexer message limit
+        (``max_message_bytes``, default 1 MiB).
+
+        Timer contract: a quiet plugin sends no more events, so nothing here
+        runs. The plugin's own collection loop must call ``service()`` (or
+        ``flush_due()``) at least once a second. Without that call, buffered
+        events wait until the next submit.
         """
         events = list(events)
         if self.delivery == 'legacy':
@@ -261,22 +359,55 @@ class CheckpointedPlugin(ABC):
         if buffer['since'] is None:
             buffer['since'] = self._clock()
         buffer['events'].extend(events)
-        buffer['identities'].extend(
-            record_identities if record_identities is not None else range(
-                len(buffer['identities']), len(buffer['identities']) + len(events)
-            )
-        )
+        if record_identities is None:
+            record_identities = [
+                hashlib.sha256(_canonical_json(e).encode('utf-8')).hexdigest()[:16]
+                for e in events
+            ]
+        buffer['identities'].extend(record_identities)
         buffer['cursor'] = cursor
         return self.flush_due()
 
+    def _chunks(self, target, buffer):
+        """Split a buffer into (events, identities) chunks that fit the indexer."""
+        max_events = min(
+            int(self.config.get('coalesce_max_events', DEFAULT_COALESCE_MAX_EVENTS)),
+            INDEXER_MAX_BATCH_EVENTS,
+        )
+        # Room for the agent block, target, cursor, batch id and JSON syntax.
+        budget = int(self.config.get('max_message_bytes', INDEXER_MAX_MESSAGE_BYTES)) - (
+            4096 + len(target) + len(str(buffer['cursor']))
+        )
+        chunks, events, identities, size = [], [], [], 0
+        for event, identity in zip(buffer['events'], buffer['identities']):
+            event_size = len(json.dumps(event, ensure_ascii=False).encode('utf-8')) + 1
+            if event_size > budget:
+                logger.error('Event of %d bytes is over the message limit, dropped', event_size)
+                self.spool.count_dropped(0, 1)
+                continue
+            if events and (len(events) >= max_events or size + event_size > budget):
+                chunks.append((events, identities))
+                events, identities, size = [], [], 0
+            events.append(event)
+            identities.append(identity)
+            size += event_size
+        if events:
+            chunks.append((events, identities))
+        return chunks
+
     def flush_due(self, *, force=False):
         """Write due buffers to the spool. False means the spool is full and
-        nothing may be dropped, so the caller should stop reading."""
+        nothing may be dropped, so the caller should stop reading. Events that
+        could not be written stay in the buffer."""
         ok = True
-        max_events = int(self.config.get('coalesce_max_events', DEFAULT_COALESCE_MAX_EVENTS))
+        max_events = min(
+            int(self.config.get('coalesce_max_events', DEFAULT_COALESCE_MAX_EVENTS)),
+            INDEXER_MAX_BATCH_EVENTS,
+        )
         window = float(self.config.get('coalesce_seconds', DEFAULT_COALESCE_SECONDS))
         for target, buffer in list(self._buffers.items()):
             if not buffer['events']:
+                self._buffers.pop(target, None)
                 continue
             due = (
                 force
@@ -285,31 +416,56 @@ class CheckpointedPlugin(ABC):
             )
             if not due:
                 continue
-            batch = build_batch(
-                agent=self.agent,
-                target=target,
-                cursor=buffer['cursor'],
-                events=buffer['events'],
-                record_identities=buffer['identities'],
-            )
-            if self.spool.add(batch, drop_oldest=self.spool_drop_oldest):
+            chunks = self._chunks(target, buffer)
+            stored_count = 0
+            for events, identities in chunks:
+                batch = build_batch(
+                    agent=self.agent,
+                    target=target,
+                    cursor=buffer['cursor'],
+                    events=events,
+                    record_identities=identities,
+                )
+                try:
+                    stored = self.spool.add(batch, drop_oldest=self.spool_drop_oldest)
+                except BatchTooLarge:
+                    if not self.spool_drop_oldest:
+                        raise
+                    # Cannot ever fit. Count it and move on rather than stall.
+                    logger.error('Batch for %s is larger than the spool cap, dropped', target)
+                    self.spool.count_dropped(1, len(events))
+                    stored = True
+                if not stored:
+                    ok = False
+                    break
+                stored_count += 1
+            if stored_count == len(chunks):
                 del self._buffers[target]
             else:
-                ok = False
+                # Keep the chunks that were not written for the next call.
+                rest = chunks[stored_count:]
+                buffer['events'] = [e for evs, _ in rest for e in evs]
+                buffer['identities'] = [i for _, ids in rest for i in ids]
         return ok
+
+    def service(self, *, timeout=30):
+        """One tick for a plugin loop: flush due buffers, then send the spool."""
+        self.flush_due()
+        self.drain_spool(timeout=timeout)
 
     def drain_spool(self, *, timeout=30):
         """Send spooled batches oldest first. Delete each file on ack."""
-        dropped_batches, dropped_events = self.spool.take_unreported_drops()
-        if dropped_batches:
+        batches, events = self.spool.unreported_drops()
+        if batches or events:
             self.enqueue_batch(collection_status(
                 'partial',
                 source='agent_spool',
                 host=self.agent.get('hostname') or 'localhost',
                 error='spool full, oldest batches dropped',
-                dropped_batches=dropped_batches,
-                dropped_events=dropped_events,
+                dropped_batches=batches,
+                dropped_events=events,
             ))
+            self.spool.mark_reported(batches, events)
         for name, batch in self.spool.pending():
             self.deliver_batch(batch, timeout=timeout)
             self.spool.remove(name)
