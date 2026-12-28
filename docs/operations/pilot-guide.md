@@ -12,12 +12,15 @@ delivery today.
 <!-- delivery-limitation:start -->
 The four default agent plugins are at-most-once: `sysmon`, `network_security`,
 `host_security_posture`, and `windows_event_log`. Expect gaps when the indexer
-is slow or restarts, up to 40 percent of metrics at 3x load.
+is slow or restarts, about 40 percent of sysmon metrics in the 3x test at
+close-out.
 <!-- delivery-limitation:end -->
 
 At-most-once means the agent sends each event one time and does not wait for
-the indexer to confirm it. If the indexer is slow, busy, or down, the event is
-lost. The agent does not resend it.
+the indexer to confirm it. The risk is events that were already sent but not
+stored. For a list of events the indexer sends no acknowledgement, so the agent
+cannot tell. It does not resend them. Events that were not yet sent can
+survive: the agent keeps an unsent batch and sends it after it reconnects.
 
 The `windows_event_log` plugin can also lose events when the indexer is
 healthy. It saves its position before the indexer has stored the events.

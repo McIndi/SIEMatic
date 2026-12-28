@@ -20,7 +20,7 @@ REQUIRED = [
     "host_security_posture",
     "windows_event_log",
     "gaps when the indexer is slow or restarts",
-    "up to 40 percent of metrics at 3x load",
+    "about 40 percent of sysmon metrics in the 3x test at close-out",
 ]
 BLOCK = re.compile(
     r"<!-- delivery-limitation:start -->(.*?)<!-- delivery-limitation:end -->",
