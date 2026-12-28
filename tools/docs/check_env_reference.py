@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SETTINGS_DIR = ROOT / "SIEMatic" / "settings"
 REFERENCE = ROOT / "docs" / "reference" / "settings-and-env-vars.md"
 DOCUMENTED_ROW = re.compile(r"^\|\s*`([A-Z][A-Z0-9_]*)`\s*\|", re.MULTILINE)
-ENV_HELPERS = {"env_bool", "env_list"}
+ENV_HELPERS = {"env_bool", "env_int", "env_list"}
 
 
 def configured_variables() -> set[str]:

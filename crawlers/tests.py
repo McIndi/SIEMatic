@@ -18,6 +18,9 @@ from .management.commands.run_crawlers import dotted_path, run_scheduled_plugin
 from .plugins.base import BaseCrawlerPlugin
 from .plugins.data_retention_crawler import DataRetentionCrawler
 from .plugins.failed_login_crawler import FailedLoginCrawler
+from .plugins.maintenance_crawler import MaintenanceCrawler
+from agent.models import BatchReceipt
+from django.contrib.sessions.models import Session
 from SIEMatic.settings import crawler as crawler_settings
 
 
@@ -394,6 +397,58 @@ class DefaultCrawlerConfigTests(TestCase):
         matched = set(Finding.objects.values_list('event_id', flat=True))
         self.assertEqual(matched, {keycloak.pk, text.pk})
         self.assertNotIn(other.pk, matched)
+
+
+class MaintenanceCrawlerTests(TestCase):
+    def make_receipt(self, name, age_days):
+        receipt = BatchReceipt.objects.create(
+            target=name, batch_id=name, content_digest='a' * 64, cursor='c', count=1,
+        )
+        BatchReceipt.objects.filter(pk=receipt.pk).update(
+            created=timezone.now() - timedelta(days=age_days)
+        )
+        return receipt
+
+    def make_session(self, key, expires_in_days):
+        return Session.objects.create(
+            session_key=key, session_data='x',
+            expire_date=timezone.now() + timedelta(days=expires_in_days),
+        )
+
+    def test_default_config_is_enabled_and_scheduled(self):
+        config = crawler_settings.CRAWLER_CONFIGS['maintenance_crawler']
+        self.assertTrue(config['enabled'])
+        self.assertEqual(config['type'], 'scheduled')
+        self.assertEqual(config['receipt_retention_days'], 30)
+        self.assertIn(
+            'crawlers.plugins.maintenance_crawler.MaintenanceCrawler',
+            crawler_settings.CRAWLER_PLUGINS,
+        )
+
+    def test_removes_old_receipts_and_expired_sessions_only(self):
+        old_receipt = self.make_receipt('old', 31)
+        new_receipt = self.make_receipt('new', 1)
+        old_session = self.make_session('oldsession', -2)
+        live_session = self.make_session('livesession', 2)
+
+        MaintenanceCrawler(
+            crawler_settings.CRAWLER_CONFIGS['maintenance_crawler']
+        ).run()
+
+        self.assertEqual(
+            list(BatchReceipt.objects.values_list('pk', flat=True)), [new_receipt.pk]
+        )
+        self.assertFalse(BatchReceipt.objects.filter(pk=old_receipt.pk).exists())
+        self.assertEqual(
+            list(Session.objects.values_list('pk', flat=True)),
+            [live_session.pk],
+        )
+        self.assertFalse(Session.objects.filter(pk=old_session.pk).exists())
+
+    def test_retention_setting_is_used(self):
+        self.make_receipt('ten-days', 10)
+        MaintenanceCrawler({'receipt_retention_days': 5}).run()
+        self.assertEqual(BatchReceipt.objects.count(), 0)
 
 
 class NoopCrawler(BaseCrawlerPlugin):

@@ -16,6 +16,7 @@ accept `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
 | `DATABASE_POOL_MAX_SIZE` | `20` | Largest number of PostgreSQL connections one process keeps in its pool. Other database engines ignore it. `0` turns the pool off, which opens a new connection for every ingest message. |
 | `DATABASE_PORT` | empty | Database server port. |
 | `DATABASE_USER` | empty | Database username. |
+| `BATCH_RECEIPT_RETENTION_DAYS` | `30` | Days the maintenance crawler keeps batch receipts before it deletes them. Must be at least 1. A replay later than this window is stored again. |
 | `DEFAULT_FROM_EMAIL` | `siematic@example.com` | Sender address for application email. |
 | `DJANGO_ALLOWED_HOSTS` | role-specific local hosts | Comma-separated hostnames accepted by Django. |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | empty | Comma-separated `scheme://host` origins Django accepts unsafe requests from. Set this to the external URL when running behind an ingress or route. |
@@ -34,6 +35,11 @@ accept `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
 | `EMAIL_USE_TLS` | `False` | Upgrade the SMTP connection with STARTTLS. Mutually exclusive with `EMAIL_USE_SSL`. |
 | `INDEXER_CA_BUNDLE` | empty | CA certificate bundle used by agents to verify the indexer. |
 | `INDEXER_HOSTNAME` | `localhost` | Indexer hostname used by agent and indexer role settings. |
+| `INDEXER_MAX_BATCH_EVENTS` | `500` | Most events the indexer accepts in one typed batch. |
+| `INDEXER_MAX_CURSOR_LENGTH` | `16384` | Longest cursor, in characters, the indexer accepts in a typed batch. |
+| `INDEXER_MAX_FRAME_BYTES` | `1048576` | Largest WebSocket frame, in bytes, the indexer accepts. |
+| `INDEXER_MAX_MESSAGE_BYTES` | `1048576` | Largest message, in bytes, the indexer accepts. |
+| `INDEXER_MAX_RESUME_TARGETS` | `100` | Most targets one `resume` request may list. |
 | `INDEXER_MODE` | unset | Selects the indexer's minimal URL configuration and disables the debug toolbar. |
 | `INDEXER_PASSWORD` | none | Password used by an agent to authenticate to the indexer. |
 | `INDEXER_PORT` | `8000` | Indexer port; Compose normally overrides this. |
