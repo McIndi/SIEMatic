@@ -41,12 +41,50 @@ def _release_batch_slot():
         _inflight_batches -= 1
 
 
-def _persist_in_slot(agent_pk, payload):
-    """Run the write, then free the slot taken by the caller."""
+class _BatchSlot:
+    """One taken slot, freed exactly once.
+
+    The write thread owns the slot once the write starts and frees it when
+    the write ends. If the write never starts (the consumer is cancelled
+    first, or the database wrapper fails), the caller frees it with
+    release_if_unstarted(). A write that starts late then does nothing.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._started = False
+        self._released = False
+
+    def _release(self):
+        if not self._released:
+            self._released = True
+            _release_batch_slot()
+
+    def start(self):
+        with self._lock:
+            if self._released:
+                return False
+            self._started = True
+            return True
+
+    def finish(self):
+        with self._lock:
+            self._release()
+
+    def release_if_unstarted(self):
+        with self._lock:
+            if not self._started:
+                self._release()
+
+
+def _persist_in_slot(slot, agent_pk, payload):
+    """Run the write if the slot is still ours, then free the slot."""
+    if not slot.start():
+        return None
     try:
         return _persist_typed_batch(agent_pk, payload)
     finally:
-        _release_batch_slot()
+        slot.finish()
 
 
 class ProtocolError(ValueError):
@@ -456,13 +494,21 @@ class EventConsumer(AsyncWebsocketConsumer):
                 retry_after=round(random.uniform(0.5, 1.5), 2),
             )
             return
-        # The write thread frees the slot when the write really ends. If this
-        # consumer is cancelled, the thread can still be writing, so the slot
-        # must not be freed from this coroutine.
-        response = await database_sync_to_async(_persist_in_slot)(
-            self.agent_pk,
-            payload,
-        )
+        # The write thread frees the slot when the write really ends. See
+        # _BatchSlot for the case where the write never starts.
+        slot = _BatchSlot()
+        try:
+            response = await database_sync_to_async(_persist_in_slot)(
+                slot,
+                self.agent_pk,
+                payload,
+            )
+        except BaseException:
+            # Frees the slot only if the write never started.
+            slot.release_if_unstarted()
+            raise
+        if response is None:
+            return
         await self._send_json(response)
 
     async def _send_nack(self, payload, error, *, retryable, retry_after=None):

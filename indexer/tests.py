@@ -722,6 +722,45 @@ class CheckpointProtocolTests(TransactionTestCase):
         self.assertFalse(can_take)
         self.assertEqual(after, 0)
 
+    @override_settings(INDEXER_MAX_INFLIGHT_BATCHES=1)
+    def test_slot_is_freed_when_the_write_never_starts(self):
+        from indexer import consumers
+
+        def failing_sync_to_async(func):
+            async def call(*args, **kwargs):
+                raise RuntimeError('database wrapper failed before the write')
+            return call
+
+        async def exercise():
+            communicator = await self._connect()
+            await communicator.send_json_to(self.resume)
+            await communicator.receive_json_from()
+            with patch.object(consumers, 'database_sync_to_async', failing_sync_to_async):
+                await communicator.send_json_to(self.batch)
+                reply = await communicator.receive_json_from()
+            await communicator.disconnect()
+            return reply
+
+        reply = async_to_sync(exercise)()
+        self.assertEqual(reply['error'], 'write_failed')
+        self.assertEqual(consumers._inflight_batches, 0)
+        self.assertTrue(consumers._acquire_batch_slot(1))
+        consumers._release_batch_slot()
+
+    def test_slot_release_is_exactly_once_when_a_late_write_is_skipped(self):
+        from indexer import consumers
+
+        consumers._acquire_batch_slot(1)
+        slot = consumers._BatchSlot()
+        slot.release_if_unstarted()
+        self.assertEqual(consumers._inflight_batches, 0)
+        # The queued write wakes up after the cancel. It must not write
+        # and must not free the slot a second time.
+        with patch.object(consumers, '_persist_typed_batch') as persist:
+            self.assertIsNone(consumers._persist_in_slot(slot, 1, {}))
+        persist.assert_not_called()
+        self.assertEqual(consumers._inflight_batches, 0)
+
     def test_old_agent_that_ignores_retry_after_still_retries_busy_nack(self):
         # An old agent reads only type, retryable, target and batch_id.
         async def old_agent():
