@@ -674,6 +674,77 @@ class CheckpointProtocolTests(TransactionTestCase):
             async_to_sync(exercise)()
 
         self.assertLessEqual(state['peak'], 8)
+        self.assertEqual(consumers._inflight_batches, 0)
         self.assertGreaterEqual(len(busy_seen), 1)
         self.assertEqual(Event.objects.count(), senders)
         self.assertEqual(BatchReceipt.objects.count(), senders)
+
+    @override_settings(INDEXER_MAX_INFLIGHT_BATCHES=1)
+    def test_cancelled_consumer_keeps_its_slot_until_the_write_ends(self):
+        import threading
+        from indexer import consumers
+
+        started = threading.Event()
+        release = threading.Event()
+        real = consumers._persist_typed_batch
+
+        def blocked_persist(agent_pk, payload):
+            started.set()
+            release.wait(10)
+            return real(agent_pk, payload)
+
+        async def exercise():
+            first = await self._connect()
+            await first.send_json_to(self.resume)
+            await first.receive_json_from()
+            await first.send_json_to(self.batch)
+            await asyncio.to_thread(started.wait, 10)
+            # Cancel the consumer while its write still runs.
+            first.future.cancel()
+            await asyncio.sleep(0.1)
+            held = consumers._inflight_batches
+            # The cap is still full, so a new write cannot take a slot.
+            can_take = consumers._acquire_batch_slot(1)
+            if can_take:
+                consumers._release_batch_slot()
+
+            release.set()
+            for _ in range(100):
+                if consumers._inflight_batches == 0:
+                    break
+                await asyncio.sleep(0.05)
+            return held, can_take, consumers._inflight_batches
+
+        with patch.object(consumers, '_persist_typed_batch', blocked_persist):
+            held, can_take, after = async_to_sync(exercise)()
+
+        self.assertEqual(held, 1)
+        self.assertFalse(can_take)
+        self.assertEqual(after, 0)
+
+    def test_old_agent_that_ignores_retry_after_still_retries_busy_nack(self):
+        # An old agent reads only type, retryable, target and batch_id.
+        async def old_agent():
+            communicator = await self._connect()
+            await communicator.send_json_to(self.resume)
+            await communicator.receive_json_from()
+            attempts = 0
+            while True:
+                attempts += 1
+                with override_settings(
+                    INDEXER_MAX_INFLIGHT_BATCHES=0 if attempts == 1 else 8
+                ):
+                    await communicator.send_json_to(self.batch)
+                    reply = await communicator.receive_json_from()
+                if reply['type'] == 'ack':
+                    break
+                self.assertEqual(reply['type'], 'nack')
+                self.assertIs(reply['retryable'], True)
+                self.assertEqual(reply['batch_id'], self.batch['batch_id'])
+                await asyncio.sleep(0.01)
+            await communicator.disconnect()
+            return attempts
+
+        attempts = async_to_sync(old_agent)()
+        self.assertEqual(attempts, 2)
+        self.assertEqual(Event.objects.count(), 1)

@@ -41,6 +41,14 @@ def _release_batch_slot():
         _inflight_batches -= 1
 
 
+def _persist_in_slot(agent_pk, payload):
+    """Run the write, then free the slot taken by the caller."""
+    try:
+        return _persist_typed_batch(agent_pk, payload)
+    finally:
+        _release_batch_slot()
+
+
 class ProtocolError(ValueError):
     """A stable protocol error that is safe to return to a shipper."""
 
@@ -448,13 +456,13 @@ class EventConsumer(AsyncWebsocketConsumer):
                 retry_after=round(random.uniform(0.5, 1.5), 2),
             )
             return
-        try:
-            response = await database_sync_to_async(_persist_typed_batch)(
-                self.agent_pk,
-                payload,
-            )
-        finally:
-            _release_batch_slot()
+        # The write thread frees the slot when the write really ends. If this
+        # consumer is cancelled, the thread can still be writing, so the slot
+        # must not be freed from this coroutine.
+        response = await database_sync_to_async(_persist_in_slot)(
+            self.agent_pk,
+            payload,
+        )
         await self._send_json(response)
 
     async def _send_nack(self, payload, error, *, retryable, retry_after=None):
