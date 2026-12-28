@@ -35,6 +35,28 @@ delivery, so it can lose events even when the indexer is healthy. The `tail`,
 `watchdog`, `linux_schedulers`, `macos_launchd`, and `windows_scheduled_tasks`
 plugins have the same limit. See the [Pilot guide](../operations/pilot-guide.md).
 
+### Agent spool settings
+
+The agent has a disk spool and batching for checkpointed plugins. No shipped
+plugin uses it yet, so the limit above still applies. These settings go in the
+plugin config.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `delivery` | `legacy` | `typed` writes batches to the spool and waits for an ack. `legacy` sends plain events with no ack. |
+| `spool_max_bytes` | 52428800 (50 MB) | Size cap for the spool of one plugin. |
+| `spool_dir` | `~/.siematic/state/spool/<agent id>/<plugin class>` | Where batch files are kept. |
+| `coalesce_seconds` | 10 | Longest wait before a batch is written. Adds up to 10 s of delay. |
+| `coalesce_max_events` | 500 | Event count that writes a batch at once. |
+
+At a full spool the agent drops the oldest batch, counts it, and sends one
+`collection_status` event (`source` `agent_spool`) with `dropped_batches` and
+`dropped_events`. A plugin that reads a log which keeps its own history, such as
+`windows_event_log`, never drops. It stops reading until the spool has room.
+
+Spooled batches survive an agent restart and are sent again with the same batch
+ids. A `kill -9` can lose the one batch being written at that moment.
+
 ## Deployment and tenancy
 
 - SIEMatic does not include a worker-node inventory model or database-backed
