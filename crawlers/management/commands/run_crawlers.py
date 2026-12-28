@@ -5,6 +5,7 @@ Management command to run crawler plugins as a service.
 import logging
 import importlib
 import multiprocessing
+import threading
 import time
 from datetime import datetime, timedelta
 from django.core.management.base import BaseCommand, CommandError
@@ -53,18 +54,39 @@ def run_scheduled_plugin(plugin_path, config, lock_key=None):
     config['lock_timeout'] seconds (default 3600) in case a run crashed.
     """
     django.setup()  # Initialize Django in child process
-    if lock_key is not None:
-        from crawlers.models import CrawlerLock
-        timeout = config.get('lock_timeout', DEFAULT_LOCK_TIMEOUT)
-        if not CrawlerLock.acquire(lock_key, timeout):
-            logger.warning("Skipping %s: the previous run is still going", lock_key)
-            return
-        try:
-            _run_scheduled(plugin_path, config)
-        finally:
-            CrawlerLock.release(lock_key)
+    if lock_key is None:
+        _run_scheduled(plugin_path, config)
         return
-    _run_scheduled(plugin_path, config)
+    from crawlers.models import CrawlerLock
+    timeout = config.get('lock_timeout', DEFAULT_LOCK_TIMEOUT)
+    token = CrawlerLock.acquire(lock_key, timeout)
+    if token is None:
+        logger.warning("Skipping %s: the previous run is still going", lock_key)
+        return
+    # Renew the lease while the plugin runs, so a long run keeps its lock.
+    stop = threading.Event()
+    heartbeat = threading.Thread(
+        target=_renew_lock, args=(lock_key, token, timeout, stop), daemon=True,
+    )
+    heartbeat.start()
+    try:
+        _run_scheduled(plugin_path, config)
+    finally:
+        stop.set()
+        heartbeat.join()
+        CrawlerLock.release(lock_key, token)
+
+
+def _renew_lock(lock_key, token, timeout, stop):
+    from django.db import connection
+    from crawlers.models import CrawlerLock
+    try:
+        while not stop.wait(max(timeout / 3, 0.05)):
+            if not CrawlerLock.renew(lock_key, token):
+                logger.error("Lost the lock for %s: another run took over", lock_key)
+                return
+    finally:
+        connection.close()
 
 
 def _run_scheduled(plugin_path, config):

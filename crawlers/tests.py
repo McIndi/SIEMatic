@@ -21,7 +21,7 @@ from .management.commands.run_crawlers import dotted_path, run_scheduled_plugin
 from .plugins.base import BaseCrawlerPlugin
 from .plugins.data_retention_crawler import DataRetentionCrawler
 from .plugins.failed_login_crawler import FailedLoginCrawler
-from .plugins.maintenance_crawler import MaintenanceCrawler, check_receipt_retention
+from .plugins.maintenance_crawler import MaintenanceCrawler, check_receipt_retention, clear_expired_sessions
 from agent.models import BatchReceipt
 from django.contrib.sessions.models import Session
 from SIEMatic.settings import crawler as crawler_settings
@@ -487,27 +487,62 @@ class MaintenanceCrawlerTests(TestCase):
 
 class CrawlerLockTests(TestCase):
     def test_second_run_is_skipped_while_first_holds_lock(self):
-        self.assertTrue(CrawlerLock.acquire('job', 3600))
-        self.assertFalse(CrawlerLock.acquire('job', 3600))
-        CrawlerLock.release('job')
-        self.assertTrue(CrawlerLock.acquire('job', 3600))
+        token = CrawlerLock.acquire('job', 3600)
+        self.assertIsNotNone(token)
+        self.assertIsNone(CrawlerLock.acquire('job', 3600))
+        CrawlerLock.release('job', token)
+        self.assertIsNotNone(CrawlerLock.acquire('job', 3600))
 
-    def test_stale_lock_is_taken_over(self):
-        CrawlerLock.acquire('job', 3600)
+    def test_expired_runner_does_not_release_new_owners_lock(self):
+        old = CrawlerLock.acquire('job', 3600)
         CrawlerLock.objects.update(locked_at=timezone.now() - timedelta(hours=2))
-        self.assertTrue(CrawlerLock.acquire('job', 3600))
+        new = CrawlerLock.acquire('job', 3600)
+        self.assertIsNotNone(new)
+        self.assertNotEqual(old, new)
+
+        CrawlerLock.release('job', old)  # the expired runner exits
+
+        self.assertTrue(CrawlerLock.objects.filter(name='job', token=new).exists())
+        self.assertIsNone(CrawlerLock.acquire('job', 3600))  # third run is skipped
+        self.assertFalse(CrawlerLock.renew('job', old))
+        self.assertTrue(CrawlerLock.renew('job', new))
+
+    def test_renew_keeps_lock_from_expiring(self):
+        token = CrawlerLock.acquire('job', 3600)
+        CrawlerLock.objects.update(locked_at=timezone.now() - timedelta(hours=2))
+        self.assertTrue(CrawlerLock.renew('job', token))
+        self.assertIsNone(CrawlerLock.acquire('job', 3600))
 
     @mock.patch('django.setup')
     def test_run_scheduled_plugin_skips_when_locked(self, _setup):
-        CrawlerLock.acquire('job', 3600)
+        token = CrawlerLock.acquire('job', 3600)
         with mock.patch.object(NoopCrawler, 'run') as run:
             run_scheduled_plugin(dotted_path(NoopCrawler), {'name': 'noop'}, 'job')
         run.assert_not_called()
-        CrawlerLock.release('job')
+        CrawlerLock.release('job', token)
         with mock.patch.object(NoopCrawler, 'run') as run:
             run_scheduled_plugin(dotted_path(NoopCrawler), {'name': 'noop'}, 'job')
         run.assert_called_once()
         self.assertFalse(CrawlerLock.objects.filter(name='job').exists())
+
+
+class PruneRaceTests(TestCase):
+    def test_session_renewed_between_select_and_delete_is_kept(self):
+        for key in ('a', 'b', 'c'):
+            Session.objects.create(
+                session_key=key, session_data='x',
+                expire_date=timezone.now() - timedelta(days=1),
+            )
+
+        def renew_b(pks):
+            Session.objects.filter(session_key='b').update(
+                expire_date=timezone.now() + timedelta(days=1)
+            )
+
+        deleted = clear_expired_sessions(batch_size=10, _after_select=renew_b)
+
+        self.assertEqual(deleted, 2)
+        self.assertEqual(list(Session.objects.values_list('session_key', flat=True)), ['b'])
 
 
 class NoopCrawler(BaseCrawlerPlugin):

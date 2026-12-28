@@ -79,30 +79,42 @@ class CrawlerLock(models.Model):
     One row per scheduled crawler instance that is running now.
 
     The row is the lock. It works across processes and hosts on any database.
-    A run that crashes leaves the row behind, so a lock older than its timeout
-    counts as free.
+    Each holder has a random token. Only the holder can renew or release the
+    lock, so a runner whose lock expired and was taken over cannot delete the
+    new owner's lock. A run that crashes leaves the row behind, so a lock not
+    renewed within its timeout counts as free.
     """
     name = models.CharField(max_length=255, unique=True)
+    token = models.CharField(max_length=64)
     locked_at = models.DateTimeField()
 
     @classmethod
     def acquire(cls, name, timeout_seconds):
-        """Return True if this caller now holds the lock for `name`."""
+        """Return a token if this caller now holds the lock for `name`, else None."""
+        import uuid
         from django.db import IntegrityError, transaction
         from django.utils import timezone
         from datetime import timedelta
+        token = uuid.uuid4().hex
         now = timezone.now()
         stale = now - timedelta(seconds=timeout_seconds)
         # Take over an expired lock. The update is atomic, so only one caller wins.
-        if cls.objects.filter(name=name, locked_at__lt=stale).update(locked_at=now):
-            return True
+        if cls.objects.filter(name=name, locked_at__lt=stale).update(token=token, locked_at=now):
+            return token
         try:
             with transaction.atomic():
-                cls.objects.create(name=name, locked_at=now)
+                cls.objects.create(name=name, token=token, locked_at=now)
         except IntegrityError:
-            return False
-        return True
+            return None
+        return token
 
     @classmethod
-    def release(cls, name):
-        cls.objects.filter(name=name).delete()
+    def renew(cls, name, token):
+        """Extend the lease. Return False if the lock is no longer ours."""
+        from django.utils import timezone
+        return bool(cls.objects.filter(name=name, token=token).update(locked_at=timezone.now()))
+
+    @classmethod
+    def release(cls, name, token):
+        """Delete the lock only if `token` still owns it."""
+        cls.objects.filter(name=name, token=token).delete()

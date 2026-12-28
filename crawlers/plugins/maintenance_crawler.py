@@ -40,12 +40,13 @@ def check_receipt_retention(retention_days, agent_max_batch_age_days):
         )
 
 
-def clear_expired_sessions(batch_size=5000):
+def clear_expired_sessions(batch_size=5000, _after_select=None):
     """Delete expired sessions in batches and return how many went."""
     from django.contrib.sessions.models import Session
     from agent.management.commands.prune_batch_receipts import delete_in_batches
     return delete_in_batches(
         Session.objects.filter(expire_date__lt=timezone.now()), batch_size=batch_size,
+        _after_select=_after_select,
     )
 
 
