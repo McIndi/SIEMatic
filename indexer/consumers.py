@@ -6,6 +6,8 @@ This module handles WebSocket connections for event ingestion and indexing.
 
 import json
 import hashlib
+import random
+import threading
 from collections import defaultdict
 
 from channels.db import database_sync_to_async
@@ -17,6 +19,26 @@ from django.utils import timezone
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+_inflight_batches = 0
+_inflight_lock = threading.Lock()
+
+
+def _acquire_batch_slot(limit):
+    """Take a write slot without waiting. Return False when all are in use."""
+    global _inflight_batches
+    with _inflight_lock:
+        if _inflight_batches >= limit:
+            return False
+        _inflight_batches += 1
+        return True
+
+
+def _release_batch_slot():
+    global _inflight_batches
+    with _inflight_lock:
+        _inflight_batches -= 1
 
 
 class ProtocolError(ValueError):
@@ -416,18 +438,33 @@ class EventConsumer(AsyncWebsocketConsumer):
         if not isinstance(events, list) or len(events) > max_events:
             raise ProtocolError('invalid_events')
 
-        response = await database_sync_to_async(_persist_typed_batch)(
-            self.agent_pk,
-            payload,
-        )
+        limit = getattr(settings, 'INDEXER_MAX_INFLIGHT_BATCHES', 8)
+        if not _acquire_batch_slot(limit):
+            # Never queue. The sender waits and retries the same batch.
+            await self._send_nack(
+                payload,
+                'busy',
+                retryable=True,
+                retry_after=round(random.uniform(0.5, 1.5), 2),
+            )
+            return
+        try:
+            response = await database_sync_to_async(_persist_typed_batch)(
+                self.agent_pk,
+                payload,
+            )
+        finally:
+            _release_batch_slot()
         await self._send_json(response)
 
-    async def _send_nack(self, payload, error, *, retryable):
+    async def _send_nack(self, payload, error, *, retryable, retry_after=None):
         response = {
             'type': 'nack',
             'error': error,
             'retryable': retryable,
         }
+        if retry_after is not None:
+            response['retry_after'] = retry_after
         for field in ('target', 'batch_id'):
             if isinstance(payload.get(field), str):
                 response[field] = payload[field]
