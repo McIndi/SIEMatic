@@ -264,7 +264,7 @@ def _is_complete_batch(item):
 
 
 def _batch_envelope(batch):
-    return {
+    envelope = {
         'type': 'batch',
         'agent_id': batch['agent_id'],
         'target': batch['_target'],
@@ -272,6 +272,9 @@ def _batch_envelope(batch):
         'cursor': batch['cursor'],
         'events': batch['events'],
     }
+    if 'created_at' in batch:
+        envelope['created_at'] = batch['created_at']
+    return envelope
 
 
 def sender_process(event_queue, indexer_cfg, credentials=None, ack_queue=None):

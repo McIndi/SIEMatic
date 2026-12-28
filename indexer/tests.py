@@ -313,6 +313,49 @@ class CheckpointProtocolTests(TransactionTestCase):
         self.assertEqual(event.index, 'tail')
         self.assertEqual(json.loads(event.data)['line'], 'application started\n')
 
+    def _send_batch_with_age(self, created_at):
+        async def exercise():
+            communicator = await self._connect()
+            await communicator.send_json_to(self.resume)
+            await communicator.receive_json_from()
+            payload = dict(self.batch)
+            if created_at is not None:
+                payload['created_at'] = created_at
+            await communicator.send_json_to(payload)
+            reply = await communicator.receive_json_from()
+            await communicator.disconnect()
+            return reply
+
+        return async_to_sync(exercise)()
+
+    def test_batch_older_than_max_age_gets_a_final_nack_and_is_counted(self):
+        import time
+        from indexer import consumers
+
+        before = consumers.stale_batches_refused()
+        reply = self._send_batch_with_age(time.time() - 8 * 86400)
+        self.assertEqual(reply['type'], 'nack')
+        self.assertEqual(reply['error'], 'batch_too_old')
+        self.assertFalse(reply['retryable'])
+        self.assertEqual(Event.objects.count(), 0)
+        self.assertEqual(consumers.stale_batches_refused(), before + 1)
+
+    def test_young_and_unstamped_batches_are_stored(self):
+        import time
+
+        self.assertEqual(self._send_batch_with_age(time.time() - 3600)['type'], 'ack')
+        self.batch['batch_id'] = 'batch-2'
+        self.assertEqual(self._send_batch_with_age(None)['type'], 'ack')
+
+    def test_age_limit_follows_the_setting_and_bad_values_are_refused(self):
+        import time
+
+        with override_settings(INDEXER_MAX_BATCH_AGE_DAYS=1):
+            reply = self._send_batch_with_age(time.time() - 2 * 86400)
+        self.assertEqual(reply['error'], 'batch_too_old')
+        reply = self._send_batch_with_age('yesterday')
+        self.assertEqual(reply['error'], 'invalid_created_at')
+
     def test_batch_must_follow_resume_and_match_bound_agent(self):
         async def exercise():
             communicator = await self._connect()

@@ -8,6 +8,7 @@ import json
 import hashlib
 import random
 import threading
+import time
 from collections import defaultdict
 
 from channels.db import database_sync_to_async
@@ -39,6 +40,22 @@ def _release_batch_slot():
     global _inflight_batches
     with _inflight_lock:
         _inflight_batches -= 1
+
+
+_stale_batches_refused = 0
+_stale_lock = threading.Lock()
+
+
+def _count_stale_batch():
+    global _stale_batches_refused
+    with _stale_lock:
+        _stale_batches_refused += 1
+        return _stale_batches_refused
+
+
+def stale_batches_refused():
+    """How many batches this process refused as too old."""
+    return _stale_batches_refused
 
 
 class _BatchSlot:
@@ -483,6 +500,20 @@ class EventConsumer(AsyncWebsocketConsumer):
             raise ProtocolError('invalid_cursor')
         if not isinstance(events, list) or len(events) > max_events:
             raise ProtocolError('invalid_events')
+
+        created_at = payload.get('created_at')
+        if created_at is not None:
+            if isinstance(created_at, bool) or not isinstance(created_at, (int, float)):
+                raise ProtocolError('invalid_created_at')
+            max_age_days = getattr(settings, 'INDEXER_MAX_BATCH_AGE_DAYS', 7)
+            if time.time() - created_at > max_age_days * 86400:
+                refused = _count_stale_batch()
+                logger.warning(
+                    'Refused a batch older than %s days (batch %s, %d refused so far)',
+                    max_age_days, batch_id, refused,
+                )
+                # Final: the same batch can never become younger.
+                raise ProtocolError('batch_too_old')
 
         limit = getattr(settings, 'INDEXER_MAX_INFLIGHT_BATCHES', 8)
         if not _acquire_batch_slot(limit):
