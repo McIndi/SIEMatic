@@ -48,6 +48,7 @@ plugin config.
 | `spool_dir` | `~/.siematic/state/spool/<agent id>/<plugin class>` | Where batch files are kept. |
 | `coalesce_seconds` | 10 | Longest wait before a batch is written. Adds up to 10 s of delay. |
 | `coalesce_max_events` | 500 | Event count that writes a batch at once. |
+| `max_batch_age` (or `AGENT_MAX_BATCH_AGE`) | 604800 (7 days) | Seconds. A spooled or retried batch older than this is dropped and counted with the spool drops. `windows_event_log` is exempt: it stops reading instead. |
 
 Each batch holds at most 500 events and fits the indexer message limit (1 MiB
 by default, `max_message_bytes`). A plugin must call `service()` or

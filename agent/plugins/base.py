@@ -104,6 +104,11 @@ DEFAULT_COALESCE_MAX_EVENTS = 500
 # Indexer limits (indexer/consumers.py: INDEXER_MAX_BATCH_EVENTS, INDEXER_MAX_MESSAGE_BYTES).
 INDEXER_MAX_BATCH_EVENTS = 500
 INDEXER_MAX_MESSAGE_BYTES = 1_048_576
+DEFAULT_MAX_BATCH_AGE = 7 * 24 * 3600
+
+
+class BatchExpired(RuntimeError):
+    """A batch is older than the maximum batch age and was not sent."""
 
 
 class BatchTooLarge(ValueError):
@@ -201,6 +206,13 @@ class BatchSpool:
                 continue
             result.append((name, batch))
         return result
+
+    def age(self, name):
+        """Seconds since the batch file was written."""
+        try:
+            return max(0.0, time.time() - os.path.getmtime(self._path(name)))
+        except OSError:
+            return 0.0
 
     def count_dropped(self, batches, events):
         self.dropped_batches += batches
@@ -453,21 +465,48 @@ class CheckpointedPlugin(ABC):
         self.flush_due()
         self.drain_spool(timeout=timeout)
 
+    @property
+    def max_batch_age(self):
+        """Seconds. ``max_batch_age`` or ``AGENT_MAX_BATCH_AGE``, default 7 days."""
+        return float(self.config.get(
+            'max_batch_age',
+            self.config.get('AGENT_MAX_BATCH_AGE', DEFAULT_MAX_BATCH_AGE),
+        ))
+
     def drain_spool(self, *, timeout=30):
-        """Send spooled batches oldest first. Delete each file on ack."""
+        """Send spooled batches oldest first. Delete each file on ack.
+
+        Batches older than ``max_batch_age`` are dropped and counted with the
+        spool drops, unless the plugin never drops (``spool_drop_oldest`` is
+        False): its source keeps the data and its replay is safe.
+        """
+        max_age = self.max_batch_age
+        for name, batch in self.spool.pending():
+            if self.spool_drop_oldest and self.spool.age(name) >= max_age:
+                self.spool.remove(name)
+                self.spool.count_dropped(1, len(batch.get('events', [])))
         batches, events = self.spool.unreported_drops()
         if batches or events:
             self.enqueue_batch(collection_status(
                 'partial',
                 source='agent_spool',
                 host=self.agent.get('hostname') or 'localhost',
-                error='spool full, oldest batches dropped',
+                error='batches dropped (spool full or older than the maximum age)',
                 dropped_batches=batches,
                 dropped_events=events,
             ))
             self.spool.mark_reported(batches, events)
         for name, batch in self.spool.pending():
-            self.deliver_batch(batch, timeout=timeout)
+            expires_at = (
+                time.time() - self.spool.age(name) + max_age
+                if self.spool_drop_oldest else None
+            )
+            try:
+                self.deliver_batch(batch, timeout=timeout, expires_at=expires_at)
+            except BatchExpired:
+                self.spool.remove(name)
+                self.spool.count_dropped(1, len(batch.get('events', [])))
+                continue
             self.spool.remove(name)
 
     def enqueue_batch(self, batch):
@@ -480,7 +519,7 @@ class CheckpointedPlugin(ABC):
                 continue
         raise RuntimeError('Plugin stopped before batch could be queued')
 
-    def deliver_batch(self, batch, *, timeout=30):
+    def deliver_batch(self, batch, *, timeout=30, expires_at=None):
         target = batch['_target']
         if target in self.failed_targets:
             raise PermanentDeliveryError(
@@ -493,6 +532,8 @@ class CheckpointedPlugin(ABC):
         try:
             retry_attempt = 0
             while not self.stop_event.is_set():
+                if expires_at is not None and time.time() >= expires_at:
+                    raise BatchExpired(f'{target}: batch is older than the maximum age')
                 self.enqueue_batch(batch)
                 deadline = time.monotonic() + timeout
                 while not self.stop_event.is_set():

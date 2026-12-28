@@ -1423,6 +1423,56 @@ class SpoolTests(SimpleTestCase):
         again = self.make(spool_max_bytes=1500)
         self.assertEqual(again.spool.unreported_drops(), (dropped, dropped))
 
+    def _age_file(self, plugin, seconds):
+        for name, _ in plugin.spool.pending():
+            old = os.path.getmtime(os.path.join(self._tmp.name, name)) - seconds
+            os.utime(os.path.join(self._tmp.name, name), (old, old))
+
+    def test_batch_older_than_max_age_is_dropped_and_counted(self):
+        plugin = self.make(coalesce_max_events=1)
+        plugin.submit_events('t', [{'n': 1}, {'n': 2}], cursor='1')
+        self._age_file(plugin, 8 * 24 * 3600)
+        plugin.submit_events('t', [{'n': 3}], cursor='3')
+        fresh = [b['batch_id'] for _, b in plugin.spool.pending()][-1]
+        plugin.ack_queue.put({'target': 't', 'batch_id': fresh, 'status': 'ack'})
+        plugin.drain_spool(timeout=1)
+        status = plugin.event_queue.get_nowait()
+        self.assertEqual(status['dropped_batches'], 2)
+        self.assertEqual(status['dropped_events'], 2)
+        self.assertEqual(plugin.event_queue.get_nowait()['batch_id'], fresh)
+        self.assertEqual(len(plugin.spool), 0)
+
+    def test_max_age_setting_is_honoured(self):
+        plugin = self.make(coalesce_max_events=1, max_batch_age=60)
+        plugin.submit_events('t', [{'n': 1}], cursor='1')
+        self._age_file(plugin, 61)
+        plugin.drain_spool(timeout=0.1)
+        self.assertEqual(plugin.event_queue.get_nowait()['dropped_batches'], 1)
+
+    def test_never_drop_plugin_keeps_old_batches(self):
+        plugin = self.make(NeverDropPlugin, coalesce_max_events=1)
+        plugin.submit_events('t', [{'n': 1}], cursor='1')
+        self._age_file(plugin, 30 * 24 * 3600)
+        batch_id = plugin.spool.pending()[0][1]['batch_id']
+        plugin.ack_queue.put({'target': 't', 'batch_id': batch_id, 'status': 'ack'})
+        plugin.drain_spool(timeout=1)
+        self.assertEqual(plugin.event_queue.get_nowait()['batch_id'], batch_id)
+        self.assertEqual(plugin.spool.dropped_batches, 0)
+
+    def test_batch_that_ages_out_while_retrying_is_dropped(self):
+        plugin = self.make(coalesce_max_events=1, max_batch_age=60)
+        plugin.submit_events('t', [{'n': 1}], cursor='1')
+        self._age_file(plugin, 59.99)
+        batch_id = plugin.spool.pending()[0][1]['batch_id']
+        plugin.ack_queue.put({'target': 't', 'batch_id': batch_id,
+                              'status': 'nack', 'retryable': True})
+        real_time = __import__('time').time
+        with patch.object(plugin.stop_event, 'wait', return_value=False), \
+                patch('agent.plugins.base.time.time', side_effect=lambda: real_time() + 1):
+            plugin.drain_spool(timeout=0.1)
+        self.assertEqual(len(plugin.spool), 0)
+        self.assertEqual(plugin.spool.dropped_batches, 1)
+
 
 class WatchdogPluginTests(SimpleTestCase):
     def test_refuses_project_root_that_contains_log_directory(self):
