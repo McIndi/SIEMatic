@@ -5,9 +5,10 @@ Management command to run crawler plugins as a service.
 import logging
 import importlib
 import multiprocessing
+import threading
 import time
 from datetime import datetime, timedelta
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils.module_loading import import_string
 from django.conf import settings
 import django
@@ -40,11 +41,54 @@ def run_daemon_plugin(plugin_path, config):
     logger.info("Starting daemon plugin: %s", plugin.name)
     plugin.run()
 
-def run_scheduled_plugin(plugin_path, config):
+DEFAULT_LOCK_TIMEOUT = 3600
+
+
+def run_scheduled_plugin(plugin_path, config, lock_key=None):
     """
     Run a scheduled plugin once. See run_daemon_plugin for why this takes a path.
+
+    With a lock_key, only one run per key happens at a time, across processes
+    and hosts. A run that finds the lock held is skipped. The lock expires after
+    config['lock_timeout'] seconds (default 3600) in case a run crashed.
     """
     django.setup()  # Initialize Django in child process
+    if lock_key is None:
+        _run_scheduled(plugin_path, config)
+        return
+    from crawlers.models import CrawlerLock
+    timeout = config.get('lock_timeout', DEFAULT_LOCK_TIMEOUT)
+    token = CrawlerLock.acquire(lock_key, timeout)
+    if token is None:
+        logger.warning("Skipping %s: the previous run is still going", lock_key)
+        return
+    # Renew the lease while the plugin runs, so a long run keeps its lock.
+    stop = threading.Event()
+    heartbeat = threading.Thread(
+        target=_renew_lock, args=(lock_key, token, timeout, stop), daemon=True,
+    )
+    heartbeat.start()
+    try:
+        _run_scheduled(plugin_path, config)
+    finally:
+        stop.set()
+        heartbeat.join()
+        CrawlerLock.release(lock_key, token)
+
+
+def _renew_lock(lock_key, token, timeout, stop):
+    from django.db import connection
+    from crawlers.models import CrawlerLock
+    try:
+        while not stop.wait(max(timeout / 3, 0.05)):
+            if not CrawlerLock.renew(lock_key, token):
+                logger.error("Lost the lock for %s: another run took over", lock_key)
+                return
+    finally:
+        connection.close()
+
+
+def _run_scheduled(plugin_path, config):
     plugin_class = import_string(plugin_path)
     plugin = plugin_class(config)
     logger.info("Running scheduled plugin: %s", plugin.name)
@@ -61,6 +105,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        # Spawned children import this module before django.setup().
+        from agent.management.commands.prune_batch_receipts import check_receipt_retention
+
         plugin_name = options.get('plugin')
         if plugin_name:
             # Run specific plugin once for testing
@@ -70,6 +117,17 @@ class Command(BaseCommand):
         # Service mode
         crawler_plugins = getattr(settings, 'CRAWLER_PLUGINS', [])
         crawler_configs = getattr(settings, 'CRAWLER_CONFIGS', {})
+
+        # Refuse to start with a receipt retention that is unsafe for agent replays.
+        for instance_name, config in crawler_configs.items():
+            if config.get('enabled', True) and config.get('name') == 'maintenance_crawler':
+                try:
+                    check_receipt_retention(
+                        config.get('receipt_retention_days', 30),
+                        settings.INDEXER_MAX_BATCH_AGE_DAYS,
+                    )
+                except ValueError as exc:
+                    raise CommandError(f'{instance_name}: {exc}')
 
         # Load plugin classes dynamically from configs
         plugins = {}  # plugin_name -> plugin_class
@@ -158,7 +216,7 @@ class Command(BaseCommand):
                         next_run = scheduled_next_runs.get(instance_name)
                         if next_run and now >= next_run:
                             # Spawn process for scheduled run
-                            proc = multiprocessing.Process(target=run_scheduled_plugin, args=(dotted_path(plugin_class), config))
+                            proc = multiprocessing.Process(target=run_scheduled_plugin, args=(dotted_path(plugin_class), config, instance_name))
                             proc.start()
                             scheduled_last_runs[instance_name] = now
                             # Update next run

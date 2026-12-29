@@ -497,6 +497,9 @@ class SenderProcessTests(SimpleTestCase):
         resume, envelope = map(json.loads, sent)
         self.assertEqual(resume['type'], 'resume')
         self.assertEqual(envelope['type'], 'batch')
+        self.assertEqual(
+            envelope['created_at'], plugin_process_manager._batch_envelope(batch)['created_at']
+        )
         self.assertEqual(envelope['target'], batch['_target'])
         self.assertNotIn('_target', envelope)
         self.assertNotIn('_agent', envelope)

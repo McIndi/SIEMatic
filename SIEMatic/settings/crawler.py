@@ -10,6 +10,7 @@ CRAWLER_PLUGINS = [
     'crawlers.plugins.failed_login_crawler.FailedLoginCrawler',
     'crawlers.plugins.always_finding_crawler.AlwaysFindingCrawler',
     'crawlers.plugins.data_retention_crawler.DataRetentionCrawler',
+    'crawlers.plugins.maintenance_crawler.MaintenanceCrawler',
 ]
 
 CRAWLER_CONFIGS = {
@@ -84,6 +85,16 @@ CRAWLER_CONFIGS = {
                 'deny': [],
             },
         ],
+    },
+    # Deletes batch receipts older than BATCH_RECEIPT_RETENTION_DAYS (default 30)
+    # and expired login sessions. Runs once a day at 03:17.
+    'maintenance_crawler': {
+        'name': 'maintenance_crawler',
+        'enabled': True,
+        'type': 'scheduled',
+        'schedule': '17 3 * * *',
+        'receipt_retention_days': env_int('BATCH_RECEIPT_RETENTION_DAYS', 30),
+        'db_alias': 'default',
     },
 }
 

@@ -6,6 +6,7 @@ This module contains unit tests for indexer models, consumers, and routing.
 import json
 import tempfile
 import asyncio
+import time
 from datetime import timedelta
 from pathlib import Path
 import sys
@@ -15,6 +16,7 @@ from channels.db import database_sync_to_async
 from channels.testing import WebsocketCommunicator
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Permission
+from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from unittest.mock import patch
@@ -259,6 +261,7 @@ class CheckpointProtocolTests(TransactionTestCase):
             'agent_id': 'shipper-keycloak',
             'target': 'keycloak:realm-a',
             'batch_id': 'batch-1',
+            'created_at': time.time(),
             'cursor': '{"time":1,"ids":["event-1"]}',
             'events': [
                 {
@@ -312,6 +315,27 @@ class CheckpointProtocolTests(TransactionTestCase):
         event = Event.objects.get()
         self.assertEqual(event.index, 'tail')
         self.assertEqual(json.loads(event.data)['line'], 'application started\n')
+
+    def test_unbounded_batch_ages_are_rejected_before_any_write(self):
+        async def exercise():
+            communicator = await self._connect()
+            await communicator.send_json_to(self.resume)
+            await communicator.receive_json_from()
+            missing = dict(self.batch)
+            del missing['created_at']
+            invalid = (None, True, 'yesterday', float('nan'), float('inf'), time.time() + 3600)
+            payloads = [missing] + [dict(self.batch, created_at=value) for value in invalid]
+            for payload in payloads:
+                await communicator.send_json_to(payload)
+                reply = await communicator.receive_json_from()
+                self.assertEqual(reply['error'], 'invalid_created_at')
+                self.assertFalse(reply['retryable'])
+            await communicator.disconnect()
+
+        async_to_sync(exercise)()
+        self.assertFalse(Event.objects.exists())
+        self.assertFalse(BatchReceipt.objects.exists())
+        self.assertFalse(Checkpoint.objects.exists())
 
     def test_batch_must_follow_resume_and_match_bound_agent(self):
         async def exercise():
@@ -423,6 +447,39 @@ class CheckpointProtocolTests(TransactionTestCase):
         self.assertEqual(Event.objects.count(), 1)
         self.assertEqual(Checkpoint.objects.get().events_delivered, 1)
         self.assertEqual(Agent.objects.get().events_delivered, 1)
+
+    @override_settings(INDEXER_MAX_BATCH_AGE_DAYS=7)
+    def test_pruned_batch_cannot_be_replayed_with_or_without_its_timestamp(self):
+        async def exercise():
+            communicator = await self._connect()
+            await communicator.send_json_to(self.resume)
+            await communicator.receive_json_from()
+            await communicator.send_json_to(self.batch)
+            self.assertEqual((await communicator.receive_json_from())['type'], 'ack')
+
+            # Advance both clocks beyond the minimum retention period.
+            await database_sync_to_async(BatchReceipt.objects.update)(
+                created=timezone.now() - timedelta(days=9)
+            )
+            await database_sync_to_async(call_command)('prune_batch_receipts', days=8)
+            self.assertFalse(await database_sync_to_async(BatchReceipt.objects.exists)())
+            with patch('indexer.consumers.time.time', return_value=self.batch['created_at'] + 9 * 86400):
+                await communicator.send_json_to(self.batch)
+                stale = await communicator.receive_json_from()
+                unstamped = dict(self.batch)
+                del unstamped['created_at']
+                await communicator.send_json_to(unstamped)
+                missing = await communicator.receive_json_from()
+            await communicator.disconnect()
+            self.assertEqual(stale['error'], 'batch_too_old')
+            self.assertEqual(missing['error'], 'invalid_created_at')
+            self.assertFalse(stale['retryable'])
+            self.assertFalse(missing['retryable'])
+
+        async_to_sync(exercise)()
+        self.assertEqual(Event.objects.count(), 1)
+        self.assertEqual(Checkpoint.objects.get().events_delivered, 1)
+        self.assertFalse(BatchReceipt.objects.exists())
 
     def test_reused_batch_id_with_changed_cursor_is_rejected(self):
         async def exercise():

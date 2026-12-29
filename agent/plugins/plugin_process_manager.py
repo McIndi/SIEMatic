@@ -270,6 +270,7 @@ def _batch_envelope(batch):
         'target': batch['_target'],
         'batch_id': batch['batch_id'],
         'cursor': batch['cursor'],
+        'created_at': batch.setdefault('created_at', time.time()),
         'events': batch['events'],
     }
 

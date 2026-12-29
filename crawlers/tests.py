@@ -11,13 +11,20 @@ from django.utils import timezone
 from events.models import Event
 
 from .forms import FindingTriageForm
-from .models import Finding
+from .models import CrawlerLock, Finding
+from unittest import mock
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from .alerting.email_alert import EmailAlert
 from .plugins.always_finding_crawler import AlwaysFindingCrawler
 from .management.commands.run_crawlers import dotted_path, run_scheduled_plugin
 from .plugins.base import BaseCrawlerPlugin
 from .plugins.data_retention_crawler import DataRetentionCrawler
 from .plugins.failed_login_crawler import FailedLoginCrawler
+from agent.management.commands.prune_batch_receipts import check_receipt_retention
+from .plugins.maintenance_crawler import MaintenanceCrawler, clear_expired_sessions
+from agent.models import BatchReceipt
+from django.contrib.sessions.models import Session
 from SIEMatic.settings import crawler as crawler_settings
 
 
@@ -394,6 +401,169 @@ class DefaultCrawlerConfigTests(TestCase):
         matched = set(Finding.objects.values_list('event_id', flat=True))
         self.assertEqual(matched, {keycloak.pk, text.pk})
         self.assertNotIn(other.pk, matched)
+
+
+class MaintenanceCrawlerTests(TestCase):
+    def make_receipt(self, name, age_days):
+        receipt = BatchReceipt.objects.create(
+            target=name, batch_id=name, content_digest='a' * 64, cursor='c', count=1,
+        )
+        BatchReceipt.objects.filter(pk=receipt.pk).update(
+            created=timezone.now() - timedelta(days=age_days)
+        )
+        return receipt
+
+    def make_session(self, key, expires_in_days):
+        return Session.objects.create(
+            session_key=key, session_data='x',
+            expire_date=timezone.now() + timedelta(days=expires_in_days),
+        )
+
+    def test_default_config_is_enabled_and_scheduled(self):
+        config = crawler_settings.CRAWLER_CONFIGS['maintenance_crawler']
+        self.assertTrue(config['enabled'])
+        self.assertEqual(config['type'], 'scheduled')
+        self.assertEqual(config['receipt_retention_days'], 30)
+        self.assertIn(
+            'crawlers.plugins.maintenance_crawler.MaintenanceCrawler',
+            crawler_settings.CRAWLER_PLUGINS,
+        )
+
+    def test_removes_old_receipts_and_expired_sessions_only(self):
+        old_receipt = self.make_receipt('old', 31)
+        new_receipt = self.make_receipt('new', 1)
+        old_session = self.make_session('oldsession', -2)
+        live_session = self.make_session('livesession', 2)
+
+        MaintenanceCrawler(
+            crawler_settings.CRAWLER_CONFIGS['maintenance_crawler']
+        ).run()
+
+        self.assertEqual(
+            list(BatchReceipt.objects.values_list('pk', flat=True)), [new_receipt.pk]
+        )
+        self.assertFalse(BatchReceipt.objects.filter(pk=old_receipt.pk).exists())
+        self.assertEqual(
+            list(Session.objects.values_list('pk', flat=True)),
+            [live_session.pk],
+        )
+        self.assertFalse(Session.objects.filter(pk=old_session.pk).exists())
+
+    @override_settings(INDEXER_MAX_BATCH_AGE_DAYS=1)
+    def test_retention_setting_is_used(self):
+        self.make_receipt('ten-days', 10)
+        MaintenanceCrawler({'receipt_retention_days': 5}).run()
+        self.assertEqual(BatchReceipt.objects.count(), 0)
+
+    def test_unsafe_retention_does_not_prune_receipts(self):
+        self.make_receipt('old', 20)
+        # 7 days is not above the default 7 day indexer window plus 1 day.
+        with self.assertLogs('crawlers.plugins.maintenance_crawler', 'ERROR'):
+            MaintenanceCrawler({'receipt_retention_days': 7}).run()
+        self.assertEqual(BatchReceipt.objects.count(), 1)
+
+    def test_check_receipt_retention_rules(self):
+        with self.assertRaises(ValueError):
+            check_receipt_retention(7, 7)
+        with self.assertLogs('agent.management.commands.prune_batch_receipts', 'WARNING'):
+            check_receipt_retention(8, 7)  # window plus 1 day is the minimum
+        check_receipt_retention(14, 7)
+
+    @override_settings(INDEXER_MAX_BATCH_AGE_DAYS=20)
+    def test_retention_is_checked_against_the_indexer_window(self):
+        self.make_receipt('old', 40)
+        # 30 days is fine for 7 but not for a 30 day indexer window.
+        with override_settings(INDEXER_MAX_BATCH_AGE_DAYS=30):
+            with self.assertLogs('crawlers.plugins.maintenance_crawler', 'ERROR'):
+                MaintenanceCrawler({'receipt_retention_days': 30}).run()
+        self.assertEqual(BatchReceipt.objects.count(), 1)
+        MaintenanceCrawler({'receipt_retention_days': 30}).run()
+        self.assertEqual(BatchReceipt.objects.count(), 0)
+
+    @override_settings(INDEXER_MAX_BATCH_AGE_DAYS=30)
+    def test_manual_pruning_enforces_the_same_replay_window(self):
+        old = self.make_receipt('old', 40)
+        with self.assertRaisesRegex(CommandError, 'shorter than'):
+            call_command('prune_batch_receipts', days=30)
+        self.assertTrue(BatchReceipt.objects.filter(pk=old.pk).exists())
+        call_command('prune_batch_receipts', days=31)
+        self.assertFalse(BatchReceipt.objects.exists())
+
+    def test_run_crawlers_refuses_unsafe_retention(self):
+        configs = {'m': {'name': 'maintenance_crawler', 'receipt_retention_days': 5}}
+        with override_settings(CRAWLER_CONFIGS=configs, CRAWLER_PLUGINS=[]):
+            with self.assertRaisesRegex(CommandError, 'shorter than'):
+                call_command('run_crawlers')
+
+    def test_deletes_more_rows_than_one_batch(self):
+        for i in range(7):
+            self.make_receipt(f'old-{i}', 40)
+            self.make_session(f'expired-{i}', -3)
+        keep = self.make_receipt('new', 1)
+        live = self.make_session('live', 2)
+        MaintenanceCrawler({'receipt_retention_days': 30, 'batch_size': 3}).run()
+        self.assertEqual(list(BatchReceipt.objects.values_list('pk', flat=True)), [keep.pk])
+        self.assertEqual(list(Session.objects.values_list('pk', flat=True)), [live.pk])
+
+
+class CrawlerLockTests(TestCase):
+    def test_second_run_is_skipped_while_first_holds_lock(self):
+        token = CrawlerLock.acquire('job', 3600)
+        self.assertIsNotNone(token)
+        self.assertIsNone(CrawlerLock.acquire('job', 3600))
+        CrawlerLock.release('job', token)
+        self.assertIsNotNone(CrawlerLock.acquire('job', 3600))
+
+    def test_expired_runner_does_not_release_new_owners_lock(self):
+        old = CrawlerLock.acquire('job', 3600)
+        CrawlerLock.objects.update(locked_at=timezone.now() - timedelta(hours=2))
+        new = CrawlerLock.acquire('job', 3600)
+        self.assertIsNotNone(new)
+        self.assertNotEqual(old, new)
+
+        CrawlerLock.release('job', old)  # the expired runner exits
+
+        self.assertTrue(CrawlerLock.objects.filter(name='job', token=new).exists())
+        self.assertIsNone(CrawlerLock.acquire('job', 3600))  # third run is skipped
+        self.assertFalse(CrawlerLock.renew('job', old))
+        self.assertTrue(CrawlerLock.renew('job', new))
+
+    def test_renew_keeps_lock_from_expiring(self):
+        token = CrawlerLock.acquire('job', 3600)
+        CrawlerLock.objects.update(locked_at=timezone.now() - timedelta(hours=2))
+        self.assertTrue(CrawlerLock.renew('job', token))
+        self.assertIsNone(CrawlerLock.acquire('job', 3600))
+
+    @mock.patch('django.setup')
+    def test_run_scheduled_plugin_skips_when_locked(self, _setup):
+        token = CrawlerLock.acquire('job', 3600)
+        with mock.patch.object(NoopCrawler, 'run') as run:
+            run_scheduled_plugin(dotted_path(NoopCrawler), {'name': 'noop'}, 'job')
+        run.assert_not_called()
+        CrawlerLock.release('job', token)
+        with mock.patch.object(NoopCrawler, 'run') as run:
+            run_scheduled_plugin(dotted_path(NoopCrawler), {'name': 'noop'}, 'job')
+        run.assert_called_once()
+        self.assertFalse(CrawlerLock.objects.filter(name='job').exists())
+
+
+class PruneRaceTests(TestCase):
+    def test_session_renewed_between_select_and_delete_is_kept(self):
+        for key in ('a', 'b', 'c'):
+            Session.objects.create(
+                session_key=key, session_data='x',
+                expire_date=timezone.now() - timedelta(days=1),
+            )
+
+        def renew_b(pks):
+            Session.objects.filter(session_key='b').update(
+                expire_date=timezone.now() + timedelta(days=1)
+            )
+
+        deleted = clear_expired_sessions(batch_size=10, _after_select=renew_b)
+
+        self.assertEqual(deleted, 2)
+        self.assertEqual(list(Session.objects.values_list('session_key', flat=True)), ['b'])
 
 
 class NoopCrawler(BaseCrawlerPlugin):

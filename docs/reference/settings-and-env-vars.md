@@ -16,6 +16,7 @@ accept `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
 | `DATABASE_POOL_MAX_SIZE` | `20` | Largest number of PostgreSQL connections one process keeps in its pool. Other database engines ignore it. `0` turns the pool off, which opens a new connection for every ingest message. |
 | `DATABASE_PORT` | empty | Database server port. |
 | `DATABASE_USER` | empty | Database username. |
+| `BATCH_RECEIPT_RETENTION_DAYS` | `30` | Days the maintenance crawler keeps batch receipts before it deletes them. Keep it at least 2 times `INDEXER_MAX_BATCH_AGE_DAYS`. Both scheduled and manual pruning require at least that window plus 1 day. |
 | `DEFAULT_FROM_EMAIL` | `siematic@example.com` | Sender address for application email. |
 | `DJANGO_ALLOWED_HOSTS` | role-specific local hosts | Comma-separated hostnames accepted by Django. |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | empty | Comma-separated `scheme://host` origins Django accepts unsafe requests from. Set this to the external URL when running behind an ingress or route. |
@@ -34,6 +35,7 @@ accept `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
 | `EMAIL_USE_TLS` | `False` | Upgrade the SMTP connection with STARTTLS. Mutually exclusive with `EMAIL_USE_SSL`. |
 | `INDEXER_CA_BUNDLE` | empty | CA certificate bundle used by agents to verify the indexer. |
 | `INDEXER_HOSTNAME` | `localhost` | Indexer hostname used by agent and indexer role settings. |
+| `INDEXER_MAX_BATCH_AGE_DAYS` | `7` | Maximum age of a typed batch in days. The indexer requires a Unix timestamp in seconds and rejects timestamps more than five minutes ahead. |
 | `INDEXER_MAX_BATCH_EVENTS` | `500` | Most events the indexer accepts in one typed batch. |
 | `INDEXER_MAX_CURSOR_LENGTH` | `16384` | Longest cursor string, in characters, the indexer accepts in a typed batch. |
 | `INDEXER_MAX_FRAME_BYTES` | `1048576` | Largest WebSocket frame the indexer accepts, in bytes. |
