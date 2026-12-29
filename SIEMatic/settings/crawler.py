@@ -13,10 +13,6 @@ CRAWLER_PLUGINS = [
     'crawlers.plugins.maintenance_crawler.MaintenanceCrawler',
 ]
 
-# Oldest batch the indexer stores, in days. Batch receipt retention is checked
-# against it. The same setting is read by the indexer; the default matches.
-INDEXER_MAX_BATCH_AGE_DAYS = env_int('INDEXER_MAX_BATCH_AGE_DAYS', 7)
-
 CRAWLER_CONFIGS = {
     'failed_login_crawler': {
         'name': 'failed_login_crawler',

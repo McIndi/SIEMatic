@@ -21,7 +21,8 @@ from .management.commands.run_crawlers import dotted_path, run_scheduled_plugin
 from .plugins.base import BaseCrawlerPlugin
 from .plugins.data_retention_crawler import DataRetentionCrawler
 from .plugins.failed_login_crawler import FailedLoginCrawler
-from .plugins.maintenance_crawler import MaintenanceCrawler, check_receipt_retention, clear_expired_sessions
+from agent.management.commands.prune_batch_receipts import check_receipt_retention
+from .plugins.maintenance_crawler import MaintenanceCrawler, clear_expired_sessions
 from agent.models import BatchReceipt
 from django.contrib.sessions.models import Session
 from SIEMatic.settings import crawler as crawler_settings
@@ -464,7 +465,7 @@ class MaintenanceCrawlerTests(TestCase):
     def test_check_receipt_retention_rules(self):
         with self.assertRaises(ValueError):
             check_receipt_retention(7, 7)
-        with self.assertLogs('crawlers.plugins.maintenance_crawler', 'WARNING'):
+        with self.assertLogs('agent.management.commands.prune_batch_receipts', 'WARNING'):
             check_receipt_retention(8, 7)  # window plus 1 day is the minimum
         check_receipt_retention(14, 7)
 
@@ -478,6 +479,15 @@ class MaintenanceCrawlerTests(TestCase):
         self.assertEqual(BatchReceipt.objects.count(), 1)
         MaintenanceCrawler({'receipt_retention_days': 30}).run()
         self.assertEqual(BatchReceipt.objects.count(), 0)
+
+    @override_settings(INDEXER_MAX_BATCH_AGE_DAYS=30)
+    def test_manual_pruning_enforces_the_same_replay_window(self):
+        old = self.make_receipt('old', 40)
+        with self.assertRaisesRegex(CommandError, 'shorter than'):
+            call_command('prune_batch_receipts', days=30)
+        self.assertTrue(BatchReceipt.objects.filter(pk=old.pk).exists())
+        call_command('prune_batch_receipts', days=31)
+        self.assertFalse(BatchReceipt.objects.exists())
 
     def test_run_crawlers_refuses_unsafe_retention(self):
         configs = {'m': {'name': 'maintenance_crawler', 'receipt_retention_days': 5}}

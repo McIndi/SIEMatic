@@ -9,7 +9,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from django.core.management.base import BaseCommand, CommandError
-from crawlers.plugins.maintenance_crawler import check_receipt_retention
+from agent.management.commands.prune_batch_receipts import check_receipt_retention
 from django.utils.module_loading import import_string
 from django.conf import settings
 import django
@@ -122,7 +122,7 @@ class Command(BaseCommand):
                 try:
                     check_receipt_retention(
                         config.get('receipt_retention_days', 30),
-                        getattr(settings, 'INDEXER_MAX_BATCH_AGE_DAYS', 7),
+                        settings.INDEXER_MAX_BATCH_AGE_DAYS,
                     )
                 except ValueError as exc:
                     raise CommandError(f'{instance_name}: {exc}')

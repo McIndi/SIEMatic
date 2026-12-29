@@ -6,6 +6,7 @@ This module contains unit tests for indexer models, consumers, and routing.
 import json
 import tempfile
 import asyncio
+import time
 from datetime import timedelta
 from pathlib import Path
 import sys
@@ -15,6 +16,7 @@ from channels.db import database_sync_to_async
 from channels.testing import WebsocketCommunicator
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Permission
+from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from unittest.mock import patch
@@ -259,6 +261,7 @@ class CheckpointProtocolTests(TransactionTestCase):
             'agent_id': 'shipper-keycloak',
             'target': 'keycloak:realm-a',
             'batch_id': 'batch-1',
+            'created_at': time.time(),
             'cursor': '{"time":1,"ids":["event-1"]}',
             'events': [
                 {
@@ -312,6 +315,27 @@ class CheckpointProtocolTests(TransactionTestCase):
         event = Event.objects.get()
         self.assertEqual(event.index, 'tail')
         self.assertEqual(json.loads(event.data)['line'], 'application started\n')
+
+    def test_unbounded_batch_ages_are_rejected_before_any_write(self):
+        async def exercise():
+            communicator = await self._connect()
+            await communicator.send_json_to(self.resume)
+            await communicator.receive_json_from()
+            missing = dict(self.batch)
+            del missing['created_at']
+            invalid = (None, True, 'yesterday', float('nan'), float('inf'), time.time() + 3600)
+            payloads = [missing] + [dict(self.batch, created_at=value) for value in invalid]
+            for payload in payloads:
+                await communicator.send_json_to(payload)
+                reply = await communicator.receive_json_from()
+                self.assertEqual(reply['error'], 'invalid_created_at')
+                self.assertFalse(reply['retryable'])
+            await communicator.disconnect()
+
+        async_to_sync(exercise)()
+        self.assertFalse(Event.objects.exists())
+        self.assertFalse(BatchReceipt.objects.exists())
+        self.assertFalse(Checkpoint.objects.exists())
 
     def test_batch_must_follow_resume_and_match_bound_agent(self):
         async def exercise():
@@ -423,6 +447,39 @@ class CheckpointProtocolTests(TransactionTestCase):
         self.assertEqual(Event.objects.count(), 1)
         self.assertEqual(Checkpoint.objects.get().events_delivered, 1)
         self.assertEqual(Agent.objects.get().events_delivered, 1)
+
+    @override_settings(INDEXER_MAX_BATCH_AGE_DAYS=7)
+    def test_pruned_batch_cannot_be_replayed_with_or_without_its_timestamp(self):
+        async def exercise():
+            communicator = await self._connect()
+            await communicator.send_json_to(self.resume)
+            await communicator.receive_json_from()
+            await communicator.send_json_to(self.batch)
+            self.assertEqual((await communicator.receive_json_from())['type'], 'ack')
+
+            # Advance both clocks beyond the minimum retention period.
+            await database_sync_to_async(BatchReceipt.objects.update)(
+                created=timezone.now() - timedelta(days=9)
+            )
+            await database_sync_to_async(call_command)('prune_batch_receipts', days=8)
+            self.assertFalse(await database_sync_to_async(BatchReceipt.objects.exists)())
+            with patch('indexer.consumers.time.time', return_value=self.batch['created_at'] + 9 * 86400):
+                await communicator.send_json_to(self.batch)
+                stale = await communicator.receive_json_from()
+                unstamped = dict(self.batch)
+                del unstamped['created_at']
+                await communicator.send_json_to(unstamped)
+                missing = await communicator.receive_json_from()
+            await communicator.disconnect()
+            self.assertEqual(stale['error'], 'batch_too_old')
+            self.assertEqual(missing['error'], 'invalid_created_at')
+            self.assertFalse(stale['retryable'])
+            self.assertFalse(missing['retryable'])
+
+        async_to_sync(exercise)()
+        self.assertEqual(Event.objects.count(), 1)
+        self.assertEqual(Checkpoint.objects.get().events_delivered, 1)
+        self.assertFalse(BatchReceipt.objects.exists())
 
     def test_reused_batch_id_with_changed_cursor_is_rejected(self):
         async def exercise():
@@ -613,3 +670,177 @@ class CheckpointProtocolTests(TransactionTestCase):
         checkpoint = Checkpoint.objects.get(target='keycloak:realm-a')
         self.assertEqual(checkpoint.cursor, self.batch['cursor'])
         self.assertEqual(checkpoint.events_delivered, 1)
+
+    @override_settings(INDEXER_MAX_INFLIGHT_BATCHES=8)
+    def test_inflight_cap_answers_busy_and_every_batch_lands_once(self):
+        import threading
+        import time
+        from indexer import consumers
+
+        real = consumers._persist_typed_batch
+        lock = threading.Lock()
+        state = {'now': 0, 'peak': 0}
+
+        def slow_persist(agent_pk, payload):
+            with lock:
+                state['now'] += 1
+                state['peak'] = max(state['peak'], state['now'])
+            try:
+                time.sleep(0.2)
+                return real(agent_pk, payload)
+            finally:
+                with lock:
+                    state['now'] -= 1
+
+        senders = 30
+        busy_seen = []
+
+        async def sender(n):
+            communicator = WebsocketCommunicator(EventConsumer.as_asgi(), '/indexer/')
+            communicator.scope['user'] = self.user
+            communicator.scope['client'] = ('192.0.2.10', 4321)
+            connected, _ = await communicator.connect()
+            self.assertTrue(connected)
+            agent_id = f'shipper-{n}'
+            target = f'keycloak:realm-{n}'
+            await communicator.send_json_to({
+                'type': 'resume',
+                'agent': {'agent_id': agent_id, 'hostname': f'h{n}', 'version': '1'},
+                'targets': [target],
+            })
+            await communicator.receive_json_from()
+            batch = dict(self.batch)
+            batch.update(agent_id=agent_id, target=target, batch_id=f'b-{n}')
+            batch['events'] = [dict(batch['events'][0], event_id=f'e-{n}')]
+            while True:
+                await communicator.send_json_to(batch)
+                reply = await communicator.receive_json_from(timeout=10)
+                if reply['type'] == 'ack':
+                    break
+                self.assertEqual(reply['error'], 'busy')
+                self.assertTrue(reply['retryable'])
+                self.assertGreater(reply['retry_after'], 0)
+                busy_seen.append(reply)
+                await asyncio.sleep(reply['retry_after'])
+            await communicator.disconnect()
+
+        async def exercise():
+            await asyncio.gather(*(sender(n) for n in range(senders)))
+
+        with patch.object(consumers, '_persist_typed_batch', slow_persist):
+            async_to_sync(exercise)()
+
+        self.assertLessEqual(state['peak'], 8)
+        self.assertEqual(consumers._inflight_batches, 0)
+        self.assertGreaterEqual(len(busy_seen), 1)
+        self.assertEqual(Event.objects.count(), senders)
+        self.assertEqual(BatchReceipt.objects.count(), senders)
+
+    @override_settings(INDEXER_MAX_INFLIGHT_BATCHES=1)
+    def test_cancelled_consumer_keeps_its_slot_until_the_write_ends(self):
+        import threading
+        from indexer import consumers
+
+        started = threading.Event()
+        release = threading.Event()
+        real = consumers._persist_typed_batch
+
+        def blocked_persist(agent_pk, payload):
+            started.set()
+            release.wait(10)
+            return real(agent_pk, payload)
+
+        async def exercise():
+            first = await self._connect()
+            await first.send_json_to(self.resume)
+            await first.receive_json_from()
+            await first.send_json_to(self.batch)
+            await asyncio.to_thread(started.wait, 10)
+            # Cancel the consumer while its write still runs.
+            first.future.cancel()
+            await asyncio.sleep(0.1)
+            held = consumers._inflight_batches
+            # The cap is still full, so a new write cannot take a slot.
+            can_take = consumers._acquire_batch_slot(1)
+            if can_take:
+                consumers._release_batch_slot()
+
+            release.set()
+            for _ in range(100):
+                if consumers._inflight_batches == 0:
+                    break
+                await asyncio.sleep(0.05)
+            return held, can_take, consumers._inflight_batches
+
+        with patch.object(consumers, '_persist_typed_batch', blocked_persist):
+            held, can_take, after = async_to_sync(exercise)()
+
+        self.assertEqual(held, 1)
+        self.assertFalse(can_take)
+        self.assertEqual(after, 0)
+
+    @override_settings(INDEXER_MAX_INFLIGHT_BATCHES=1)
+    def test_slot_is_freed_when_the_write_never_starts(self):
+        from indexer import consumers
+
+        def failing_sync_to_async(func):
+            async def call(*args, **kwargs):
+                raise RuntimeError('database wrapper failed before the write')
+            return call
+
+        async def exercise():
+            communicator = await self._connect()
+            await communicator.send_json_to(self.resume)
+            await communicator.receive_json_from()
+            with patch.object(consumers, 'database_sync_to_async', failing_sync_to_async):
+                await communicator.send_json_to(self.batch)
+                reply = await communicator.receive_json_from()
+            await communicator.disconnect()
+            return reply
+
+        reply = async_to_sync(exercise)()
+        self.assertEqual(reply['error'], 'write_failed')
+        self.assertEqual(consumers._inflight_batches, 0)
+        self.assertTrue(consumers._acquire_batch_slot(1))
+        consumers._release_batch_slot()
+
+    def test_slot_release_is_exactly_once_when_a_late_write_is_skipped(self):
+        from indexer import consumers
+
+        consumers._acquire_batch_slot(1)
+        slot = consumers._BatchSlot()
+        slot.release_if_unstarted()
+        self.assertEqual(consumers._inflight_batches, 0)
+        # The queued write wakes up after the cancel. It must not write
+        # and must not free the slot a second time.
+        with patch.object(consumers, '_persist_typed_batch') as persist:
+            self.assertIsNone(consumers._persist_in_slot(slot, 1, {}))
+        persist.assert_not_called()
+        self.assertEqual(consumers._inflight_batches, 0)
+
+    def test_old_agent_that_ignores_retry_after_still_retries_busy_nack(self):
+        # An old agent reads only type, retryable, target and batch_id.
+        async def old_agent():
+            communicator = await self._connect()
+            await communicator.send_json_to(self.resume)
+            await communicator.receive_json_from()
+            attempts = 0
+            while True:
+                attempts += 1
+                with override_settings(
+                    INDEXER_MAX_INFLIGHT_BATCHES=0 if attempts == 1 else 8
+                ):
+                    await communicator.send_json_to(self.batch)
+                    reply = await communicator.receive_json_from()
+                if reply['type'] == 'ack':
+                    break
+                self.assertEqual(reply['type'], 'nack')
+                self.assertIs(reply['retryable'], True)
+                self.assertEqual(reply['batch_id'], self.batch['batch_id'])
+                await asyncio.sleep(0.01)
+            await communicator.disconnect()
+            return attempts
+
+        attempts = async_to_sync(old_agent)()
+        self.assertEqual(attempts, 2)
+        self.assertEqual(Event.objects.count(), 1)

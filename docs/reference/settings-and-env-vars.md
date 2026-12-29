@@ -16,7 +16,7 @@ accept `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
 | `DATABASE_POOL_MAX_SIZE` | `20` | Largest number of PostgreSQL connections one process keeps in its pool. Other database engines ignore it. `0` turns the pool off, which opens a new connection for every ingest message. |
 | `DATABASE_PORT` | empty | Database server port. |
 | `DATABASE_USER` | empty | Database username. |
-| `BATCH_RECEIPT_RETENTION_DAYS` | `30` | Days the maintenance crawler keeps batch receipts before it deletes them. Must be at least 1. Keep it at least 2 times `INDEXER_MAX_BATCH_AGE_DAYS`. The crawler service refuses to start below that window plus 1 day. A replay after its receipt is deleted is stored twice. |
+| `BATCH_RECEIPT_RETENTION_DAYS` | `30` | Days the maintenance crawler keeps batch receipts before it deletes them. Keep it at least 2 times `INDEXER_MAX_BATCH_AGE_DAYS`. Both scheduled and manual pruning require at least that window plus 1 day. |
 | `DEFAULT_FROM_EMAIL` | `siematic@example.com` | Sender address for application email. |
 | `DJANGO_ALLOWED_HOSTS` | role-specific local hosts | Comma-separated hostnames accepted by Django. |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | empty | Comma-separated `scheme://host` origins Django accepts unsafe requests from. Set this to the external URL when running behind an ingress or route. |
@@ -35,12 +35,13 @@ accept `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
 | `EMAIL_USE_TLS` | `False` | Upgrade the SMTP connection with STARTTLS. Mutually exclusive with `EMAIL_USE_SSL`. |
 | `INDEXER_CA_BUNDLE` | empty | CA certificate bundle used by agents to verify the indexer. |
 | `INDEXER_HOSTNAME` | `localhost` | Indexer hostname used by agent and indexer role settings. |
-| `INDEXER_MAX_BATCH_AGE_DAYS` | `7` | Oldest batch, in days since the agent created it, that the indexer stores. It refuses an older one with a final `nack` (`error: batch_too_old`, `retryable: false`) and logs a count. The agent drops that batch and counts it. Must be at least `AGENT_MAX_BATCH_AGE`, or settings fail to load. |
+| `INDEXER_MAX_BATCH_AGE_DAYS` | `7` | Maximum age of a typed batch in days. The indexer requires a Unix timestamp in seconds and rejects timestamps more than five minutes ahead. |
 | `INDEXER_MAX_BATCH_EVENTS` | `500` | Most events the indexer accepts in one typed batch. |
-| `INDEXER_MAX_CURSOR_LENGTH` | `16384` | Longest cursor, in characters, the indexer accepts in a typed batch. |
-| `INDEXER_MAX_FRAME_BYTES` | `1048576` | Largest WebSocket frame, in bytes, the indexer accepts. |
-| `INDEXER_MAX_MESSAGE_BYTES` | `1048576` | Largest message, in bytes, the indexer accepts. |
-| `INDEXER_MAX_RESUME_TARGETS` | `100` | Most targets one `resume` request may list. |
+| `INDEXER_MAX_CURSOR_LENGTH` | `16384` | Longest cursor string, in characters, the indexer accepts in a typed batch. |
+| `INDEXER_MAX_FRAME_BYTES` | `1048576` | Largest WebSocket frame the indexer accepts, in bytes. |
+| `INDEXER_MAX_INFLIGHT_BATCHES` | `8` | Most typed batches the indexer writes at once. When all slots are busy it answers `nack` with `error: busy` and `retry_after` (seconds) and does not queue. Agents wait that long, plus jitter, then resend the same batch. |
+| `INDEXER_MAX_MESSAGE_BYTES` | `1048576` | Largest message the indexer accepts, in bytes. It closes the connection on a larger one. |
+| `INDEXER_MAX_RESUME_TARGETS` | `100` | Most targets an agent may list in one `resume` message. |
 | `INDEXER_MODE` | unset | Selects the indexer's minimal URL configuration and disables the debug toolbar. |
 | `INDEXER_PASSWORD` | none | Password used by an agent to authenticate to the indexer. |
 | `INDEXER_PORT` | `8000` | Indexer port; Compose normally overrides this. |
