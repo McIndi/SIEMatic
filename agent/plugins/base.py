@@ -131,7 +131,8 @@ class CheckpointedPlugin(ABC):
 
     def deliver_batch(self, batch, *, timeout=30):
         target = batch['_target']
-        # Stamp before queueing so retries across process boundaries keep the age.
+        # Stamped once, on the first delivery attempt, and kept across every
+        # retry. Spooled batches already carry it.
         batch.setdefault('created_at', time.time())
         if target in self.failed_targets:
             raise PermanentDeliveryError(
