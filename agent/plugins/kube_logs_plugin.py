@@ -12,6 +12,7 @@ from urllib.parse import quote
 import requests
 
 from agent.plugins.base import (
+    BatchExpired,
     CheckpointedPlugin,
     PermanentDeliveryError,
     build_batch,
@@ -471,6 +472,9 @@ class KubeLogsPlugin(CheckpointedPlugin):
             for batch in self.collect_once():
                 try:
                     self.deliver_batch(batch)
+                except BatchExpired:
+                    logger.warning('Dropped a stale Kubernetes log batch, rereading from the last ack')
+                    self.rewind_target(batch['_target'])
                 except PermanentDeliveryError:
                     logger.exception('Permanently stopped Kubernetes log target')
             self.stop_event.wait(self.poll_interval)

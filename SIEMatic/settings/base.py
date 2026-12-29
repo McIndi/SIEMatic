@@ -87,6 +87,18 @@ INDEXER_MAX_BATCH_EVENTS = env_int('INDEXER_MAX_BATCH_EVENTS', 500)
 INDEXER_MAX_CURSOR_LENGTH = env_int('INDEXER_MAX_CURSOR_LENGTH', 16_384)
 INDEXER_MAX_RESUME_TARGETS = env_int('INDEXER_MAX_RESUME_TARGETS', 100)
 INDEXER_MAX_INFLIGHT_BATCHES = env_int('INDEXER_MAX_INFLIGHT_BATCHES', 8)
+# Replay window. An agent drops a batch older than AGENT_MAX_BATCH_AGE days.
+# The indexer refuses one older than INDEXER_MAX_BATCH_AGE_DAYS with a final
+# nack. The indexer limit must not be the shorter one, or it would refuse
+# batches an agent still means to send.
+INDEXER_MAX_BATCH_AGE_DAYS = env_int('INDEXER_MAX_BATCH_AGE_DAYS', 7)
+if INDEXER_MAX_BATCH_AGE_DAYS < 1:
+    raise ImproperlyConfigured('INDEXER_MAX_BATCH_AGE_DAYS must be positive.')
+if INDEXER_MAX_BATCH_AGE_DAYS < env_int('AGENT_MAX_BATCH_AGE', 7):
+    raise ImproperlyConfigured(
+        'INDEXER_MAX_BATCH_AGE_DAYS must be greater than or equal to '
+        'AGENT_MAX_BATCH_AGE.'
+    )
 
 
 # Application definition

@@ -5,6 +5,8 @@ import logging
 import tempfile
 import socket
 import json
+import time
+import os
 from datetime import timedelta
 from io import StringIO
 from pathlib import Path
@@ -25,6 +27,7 @@ from django.utils import timezone
 
 from agent.models import Agent, BatchReceipt, Checkpoint
 from agent.plugins.base import (
+    BatchExpired,
     CheckpointedPlugin,
     PermanentDeliveryError,
     build_batch,
@@ -497,6 +500,9 @@ class SenderProcessTests(SimpleTestCase):
         resume, envelope = map(json.loads, sent)
         self.assertEqual(resume['type'], 'resume')
         self.assertEqual(envelope['type'], 'batch')
+        self.assertEqual(
+            envelope['created_at'], plugin_process_manager._batch_envelope(batch)['created_at']
+        )
         self.assertEqual(envelope['target'], batch['_target'])
         self.assertNotIn('_target', envelope)
         self.assertNotIn('_agent', envelope)
@@ -1214,6 +1220,462 @@ class CheckpointedPluginTests(SimpleTestCase):
         self.assertEqual(checkpoints, {'keycloak:realm-a': 'cursor-1'})
         self.assertEqual(sent[0]['type'], 'resume')
         self.assertEqual(sent[0]['agent'], self.plugin.agent)
+
+
+class NeverDropPlugin(ExampleCheckpointedPlugin):
+    spool_drop_oldest = False
+
+
+def _record(n, pad=10, **extra):
+    record = {
+        'batch_id': f'b{n}', '_target': 't', '_agent': {'agent_id': 'a1'},
+        'agent_id': 'a1', 'cursor': str(n), 'created_at': time.time(),
+        'events': [{'pad': 'x' * pad}],
+    }
+    record.update(extra)
+    return record
+
+
+class SpoolTests(SimpleTestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.now = 0.0
+
+    def make(self, cls=ExampleCheckpointedPlugin, **config):
+        settings = {
+            'agent_id': 'a1',
+            'hostname': 'h1',
+            'spool_dir': self._tmp.name,
+            'delivery': 'typed',
+        }
+        settings.update(config)
+        plugin = cls(settings, Queue(), Queue(), Event())
+        plugin._clock = lambda: self.now
+        return plugin
+
+    def ack_all(self, plugin):
+        for _, batch in plugin.spool.pending():
+            plugin.ack_queue.put({
+                'target': batch['_target'], 'batch_id': batch['batch_id'],
+                'status': 'ack',
+            })
+
+    def drain_ids(self, plugin):
+        plugin.drain_spool(timeout=1)
+        sent = []
+        while not plugin.event_queue.empty():
+            sent.append(plugin.event_queue.get_nowait())
+        return sent
+
+    def set_created(self, plugin, age_seconds):
+        for name, batch in plugin.spool.pending():
+            batch['created_at'] = time.time() - age_seconds
+            Path(self._tmp.name, name).write_text(json.dumps(batch), encoding='utf-8')
+
+    def test_delivery_defaults_to_legacy_and_sends_plain_events(self):
+        plugin = self.make(delivery='legacy')
+        plugin.config.pop('delivery')
+        self.assertEqual(
+            ExampleCheckpointedPlugin({'agent_id': 'a'}, Queue(), Queue(), Event()).delivery,
+            'legacy',
+        )
+        plugin.submit_events('t', [{'n': 1}, {'n': 2}], cursor='c')
+        self.assertEqual(plugin.event_queue.get_nowait(), {'n': 1})
+        self.assertEqual(plugin.event_queue.get_nowait(), {'n': 2})
+        self.assertEqual(len(plugin.spool), 0)
+
+    def test_rejects_unknown_delivery(self):
+        with self.assertRaises(ValueError):
+            self.make(delivery='maybe')
+
+    def test_full_spool_drops_oldest_and_status_event_counts_them(self):
+        plugin = self.make(coalesce_max_events=1, spool_max_bytes=2500)
+        for number in range(10):
+            plugin.submit_events('t', [{'n': number, 'pad': 'x' * 300}], cursor=number)
+        names = [batch['cursor'] for _, batch in plugin.spool.pending()]
+        self.assertLess(len(names), 10)
+        self.assertEqual(names, sorted(names))
+        self.assertEqual(names[-1], '9')
+        dropped = 10 - len(names)
+        self.assertEqual(plugin.spool.dropped_events, dropped)
+        self.assertLessEqual(plugin.spool.total_bytes(), 2500)
+        self.ack_all(plugin)
+        plugin.drain_spool(timeout=1)
+        status = plugin.event_queue.get_nowait()
+        self.assertEqual(status['collection_state'], 'partial')
+        self.assertEqual(status['dropped_batches'], dropped)
+        self.assertEqual(status['dropped_events'], dropped)
+
+    def test_unacked_batches_replay_with_same_ids_after_rebuild(self):
+        plugin = self.make(coalesce_max_events=1)
+        for number in range(3):
+            plugin.submit_events('t', [{'n': number}], cursor=number)
+        before = [batch['batch_id'] for _, batch in plugin.spool.pending()]
+        self.assertEqual(len(before), 3)
+        del plugin
+
+        rebuilt = self.make()
+        self.assertEqual(
+            [batch['batch_id'] for _, batch in rebuilt.spool.pending()], before
+        )
+        self.ack_all(rebuilt)
+        sent = [b['batch_id'] for b in self.drain_ids(rebuilt)]
+        self.assertEqual(sent, before)
+        self.assertEqual(len(rebuilt.spool), 0)
+
+    def test_leftover_temporary_file_is_discarded(self):
+        Path(self._tmp.name, '000000000001.batch.tmp').write_text('{', encoding='utf-8')
+        plugin = self.make()
+        self.assertEqual(plugin.spool.pending(), [])
+        self.assertEqual(list(Path(self._tmp.name).iterdir()), [])
+
+    def test_coalesces_by_event_count(self):
+        plugin = self.make(coalesce_max_events=500)
+        for start in range(0, 499, 100):
+            plugin.submit_events('t', [{'n': i} for i in range(start, min(start + 100, 499))], cursor=start)
+        self.assertEqual(len(plugin.spool), 0)
+        plugin.submit_events('t', [{'n': 499}], cursor=499)
+        batches = plugin.spool.pending()
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(len(batches[0][1]['events']), 500)
+
+    def test_coalesces_by_time_window(self):
+        plugin = self.make()
+        plugin.submit_events('t', [{'n': 1}], cursor=1)
+        self.now = 9.9
+        plugin.submit_events('t', [{'n': 2}], cursor=2)
+        self.assertEqual(len(plugin.spool), 0)
+        self.now = 10.0
+        self.assertTrue(plugin.flush_due())
+        batches = plugin.spool.pending()
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0][1]['events'], [{'n': 1}, {'n': 2}])
+        self.assertEqual(batches[0][1]['cursor'], '2')
+
+    def test_never_drop_plugin_stops_reading_at_full_spool(self):
+        plugin = self.make(NeverDropPlugin, coalesce_max_events=1, spool_max_bytes=1000)
+        results = []
+        for n in range(4):
+            results.append(
+                plugin.submit_events('t', [{'n': n, 'pad': 'x' * 300}], cursor=n)
+            )
+            if not results[-1]:
+                break
+        self.assertTrue(results[0])
+        self.assertFalse(results[-1])
+        self.assertEqual(plugin.spool.dropped_batches, 0)
+        kept = [batch['cursor'] for _, batch in plugin.spool.pending()]
+        self.assertEqual(kept, [str(i) for i in range(len(kept))])
+        self.assertTrue(plugin._buffers['t']['events'])
+        for name, _ in plugin.spool.pending():
+            plugin.spool.remove(name)
+        self.assertTrue(plugin.flush_due())
+        self.assertNotIn('t', plugin._buffers)
+
+    # Review round 1
+
+    def test_oversize_batch_is_rejected_before_any_eviction(self):
+        from agent.plugins.base import BatchSpool, BatchTooLarge
+        for drop in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                spool = BatchSpool(directory, 700)
+                self.assertTrue(spool.add(_record(1, 50), drop_oldest=drop))
+                before = [b['batch_id'] for _, b in spool.pending()]
+                with self.assertRaises(BatchTooLarge):
+                    spool.add(_record(2, 1100), drop_oldest=drop)
+                self.assertEqual([b['batch_id'] for _, b in spool.pending()], before)
+                self.assertEqual(spool.dropped_batches, 0)
+
+    def test_write_failure_keeps_pending_batches_and_removes_temp_file(self):
+        import errno
+        from agent.plugins.base import BatchSpool
+        for drop in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                spool = BatchSpool(directory, 1000)
+                spool.add(_record(1, 150), drop_oldest=drop)
+                spool.add(_record(2, 150), drop_oldest=drop)
+                before = [b['batch_id'] for _, b in spool.pending()]
+                size = spool.total_bytes()
+                with patch('agent.plugins.base.os.fsync',
+                           side_effect=OSError(errno.ENOSPC, 'full')):
+                    self.assertFalse(spool.add(_record(3, 150), drop_oldest=drop))
+                self.assertEqual([b['batch_id'] for _, b in spool.pending()], before)
+                self.assertEqual(spool.total_bytes(), size)
+                self.assertEqual(spool.dropped_batches, 0)
+                self.assertEqual(
+                    [n for n in os.listdir(directory) if n.endswith('.tmp')], []
+                )
+
+    def test_corrupt_final_file_does_not_block_replay(self):
+        plugin = self.make(coalesce_max_events=1)
+        for number in range(2):
+            plugin.submit_events('t', [{'n': number}], cursor=str(number))
+        good = [b['batch_id'] for _, b in plugin.spool.pending()]
+        Path(self._tmp.name, '000000000099.batch').write_text('{"bat', encoding='utf-8')
+        rebuilt = self.make()
+        self.ack_all(rebuilt)
+        self.assertEqual([b['batch_id'] for b in self.drain_ids(rebuilt)], good)
+        self.assertEqual(rebuilt.spool.corrupt_batches, 1)
+        self.assertTrue(Path(self._tmp.name, '000000000099.batch.corrupt').exists())
+
+    def test_big_submit_is_split_by_count_and_by_size(self):
+        plugin = self.make(spool_max_bytes=100 * 1024 * 1024)
+        plugin.submit_events('t', [{'n': n} for n in range(1250)], cursor='c')
+        plugin.flush_due(force=True)
+        sizes = [len(b['events']) for _, b in plugin.spool.pending()]
+        self.assertEqual(sum(sizes), 1250)
+        self.assertTrue(all(0 < n <= 500 for n in sizes))
+
+    def test_quiet_plugin_flushes_after_ten_seconds_via_service(self):
+        plugin = self.make()
+        plugin.submit_events('t', [{'n': 1}], cursor='c')
+        self.assertEqual(len(plugin.spool), 0)
+        self.now = 10.0
+        with patch.object(plugin, 'drain_spool') as drain:
+            plugin.service()
+        self.assertEqual(len(plugin.spool), 1)
+        drain.assert_called_once()
+
+    def test_drop_counters_survive_restart_and_clear_only_after_status_queued(self):
+        plugin = self.make(coalesce_max_events=1, spool_max_bytes=2500)
+        for number in range(10):
+            plugin.submit_events('t', [{'n': number, 'pad': 'x' * 300}], cursor=str(number))
+        dropped = plugin.spool.dropped_events
+        self.assertGreater(dropped, 0)
+        del plugin
+
+        rebuilt = self.make(spool_max_bytes=2500)
+        self.assertEqual(rebuilt.spool.unreported_drops(), (dropped, dropped))
+        rebuilt.event_queue = Queue(maxsize=1)
+        rebuilt.event_queue.put({'busy': True})
+        rebuilt.stop_event.set()
+        with self.assertRaises(RuntimeError):
+            rebuilt.drain_spool(timeout=0.01)
+        self.assertEqual(rebuilt.spool.unreported_drops(), (dropped, dropped))
+        again = self.make(spool_max_bytes=2500)
+        self.assertEqual(again.spool.unreported_drops(), (dropped, dropped))
+
+    # Review round 2
+
+    def test_identical_chunks_get_distinct_ids_and_own_cursors(self):
+        plugin = self.make()
+        events = [{'same': 'event'}] * 1000
+        cursors = [str(i + 1) for i in range(1000)]
+        plugin.submit_events('t', events, cursor='1000', event_cursors=cursors)
+        plugin.flush_due(force=True)
+        batches = [b for _, b in plugin.spool.pending()]
+        self.assertEqual([len(b['events']) for b in batches], [500, 500])
+        self.assertEqual(batches[0]['events'], batches[1]['events'])
+        self.assertNotEqual(batches[0]['batch_id'], batches[1]['batch_id'])
+        self.assertEqual([b['cursor'] for b in batches], ['500', '1000'])
+        # Ids are stable: the same ids come back after a rebuild.
+        ids = [b['batch_id'] for b in batches]
+        rebuilt = self.make()
+        self.assertEqual([b['batch_id'] for _, b in rebuilt.spool.pending()], ids)
+
+    def test_legacy_spool_replays_with_original_id_and_write_time(self):
+        legacy = _record(1)
+        del legacy['created_at']
+        path = Path(self._tmp.name, '000000000001.batch')
+        path.write_text(json.dumps(legacy), encoding='utf-8')
+        written = time.time() - 3600
+        os.utime(path, (written, written))
+        expected = dict(legacy, created_at=path.stat().st_mtime)
+        self.assertEqual(self.make().spool.pending()[0][1], expected)
+        rebuilt = self.make()
+        self.ack_all(rebuilt)
+        self.assertEqual(self.drain_ids(rebuilt), [expected])
+        self.assertFalse(path.exists())
+
+    def test_expired_legacy_spool_uses_normal_expiry_path(self):
+        legacy = _record(1)
+        del legacy['created_at']
+        path = Path(self._tmp.name, '000000000001.batch')
+        path.write_text(json.dumps(legacy), encoding='utf-8')
+        written = time.time() - 8 * 86400
+        os.utime(path, (written, written))
+        plugin = self.make()
+        sent = self.drain_ids(plugin)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['dropped_batches'], 1)
+        self.assertEqual(plugin.spool.corrupt_batches, 0)
+
+    def test_transient_read_error_keeps_spool_file_for_retry(self):
+        plugin = self.make(coalesce_max_events=1)
+        plugin.submit_events('t', [{'n': 1}], cursor='1')
+        before = plugin.spool.pending()
+        with patch.object(plugin.spool, 'load', side_effect=PermissionError('busy')):
+            with self.assertRaises(PermissionError):
+                plugin.spool.pending()
+        self.assertEqual(plugin.spool.pending(), before)
+        self.assertEqual(plugin.spool.corrupt_batches, 0)
+
+    def test_record_missing_fields_is_quarantined_and_later_files_replay(self):
+        plugin = self.make(coalesce_max_events=1)
+        plugin.submit_events('t', [{'n': 1}], cursor='1')
+        good = plugin.spool.pending()[0][1]['batch_id']
+        Path(self._tmp.name, '000000000050.batch').write_text(
+            json.dumps({'batch_id': 'only-id'}), encoding='utf-8')
+        Path(self._tmp.name, '000000000060.batch').write_text(
+            json.dumps(_record(60, created_at='yesterday')), encoding='utf-8')
+        rebuilt = self.make()
+        self.ack_all(rebuilt)
+        self.assertEqual([b['batch_id'] for b in self.drain_ids(rebuilt)], [good])
+        self.assertEqual(rebuilt.spool.corrupt_batches, 2)
+
+    def test_size_is_measured_on_the_transmitted_text(self):
+        from agent.plugins.plugin_process_manager import _batch_envelope
+        # Multibyte text becomes \\uXXXX escapes (6 bytes) in the sent JSON.
+        plugin = self.make(spool_max_bytes=100 * 1024 * 1024)
+        text = '\u00e9' * 100_000  # 200 KB as UTF-8, 600 KB as sent
+        plugin.submit_events('t', [{'m': text}] * 4, cursor='\u00e9' * 2000)
+        plugin.flush_due(force=True)
+        batches = [b for _, b in plugin.spool.pending()]
+        self.assertGreater(len(batches), 1)
+        for batch in batches:
+            sent = json.dumps(_batch_envelope(batch)).encode('utf-8')
+            self.assertLessEqual(len(sent), 1_048_576)
+
+    def test_event_that_cannot_fit_alone_is_recorded_and_does_not_loop(self):
+        for cls in (ExampleCheckpointedPlugin, NeverDropPlugin):
+            with tempfile.TemporaryDirectory() as directory:
+                plugin = self.make(cls, spool_dir=directory, spool_max_bytes=50 * 1024 * 1024)
+                ok = plugin.submit_events(
+                    't', [{'big': '\u00e9' * 200_000}, {'n': 1}], cursor='c'
+                )
+                plugin.flush_due(force=True)
+                self.assertTrue(ok)
+                self.assertEqual(plugin.oversize_events, 1)
+                self.assertEqual(plugin.spool.dropped_events, 1)
+                self.assertEqual(
+                    [b['events'] for _, b in plugin.spool.pending()], [[{'n': 1}]]
+                )
+
+    def test_quarantined_bytes_count_and_are_capped(self):
+        from agent.plugins.base import BatchSpool
+        with tempfile.TemporaryDirectory() as directory:
+            spool = BatchSpool(directory, 1000)
+            for i in range(4):
+                Path(directory, f'{i + 1:012d}.batch').write_text('x' * 200, encoding='utf-8')
+            spool.pending()
+            corrupt = sum(
+                os.path.getsize(os.path.join(directory, n))
+                for n in os.listdir(directory) if n.endswith('.corrupt')
+            )
+            self.assertLessEqual(corrupt, 250)
+            self.assertEqual(spool.total_bytes(), corrupt)
+
+    def test_never_drop_restart_preserves_pending_batches_under_smaller_cap(self):
+        plugin = self.make(NeverDropPlugin, coalesce_max_events=1)
+        for n in range(3):
+            plugin.submit_events('t', [{'n': n, 'pad': 'x' * 300}], cursor=n)
+        before = plugin.spool.pending()
+        rebuilt = self.make(NeverDropPlugin, spool_max_bytes=1000, coalesce_max_events=1)
+        self.assertEqual(rebuilt.spool.pending(), before)
+        self.assertFalse(rebuilt.submit_events('t', [{'n': 3}], cursor=3))
+        self.assertEqual(rebuilt.spool.dropped_batches, 0)
+        self.ack_all(rebuilt)
+        self.assertEqual(self.drain_ids(rebuilt), [batch for _, batch in before])
+        self.assertTrue(rebuilt.flush_due())
+
+    def test_failed_publish_does_not_evict_pending_batches(self):
+        from agent.plugins.base import BatchSpool
+        spool = BatchSpool(self._tmp.name, 1000)
+        spool.add(_record(1, 400))
+        before = spool.pending()
+        with patch('agent.plugins.base.os.replace', side_effect=OSError('busy')):
+            self.assertFalse(spool.add(_record(2, 400)))
+        self.assertEqual(spool.pending(), before)
+        self.assertEqual(spool.dropped_batches, 0)
+
+    def test_cap_is_recovered_on_open_and_holds_after_failed_eviction(self):
+        from agent.plugins.base import BatchSpool
+        with tempfile.TemporaryDirectory() as directory:
+            big = BatchSpool(directory, 10_000)
+            for i in range(5):
+                big.add(_record(i, 300))
+            # Reopen with a smaller cap, as after an interrupted eviction.
+            small = BatchSpool(directory, 1000)
+            self.assertLessEqual(small.total_bytes(), 1000)
+            self.assertGreater(small.dropped_batches, 0)
+            # An eviction that fails: the new batch is not stored, cap holds.
+            before = small.total_bytes()
+            oldest = small._path(small._names()[0])
+            real_remove = os.remove
+
+            def fail_oldest(path):
+                if path == oldest:
+                    raise OSError('busy')
+                real_remove(path)
+
+            with patch('agent.plugins.base.os.remove', side_effect=fail_oldest):
+                self.assertFalse(small.add(_record(9, 450)))
+            self.assertLessEqual(small.total_bytes(), 1000)
+            self.assertEqual(small.total_bytes(), before)
+
+    def test_batch_older_than_max_age_is_dropped_and_counted(self):
+        plugin = self.make(coalesce_max_events=1)
+        plugin.submit_events('t', [{'n': 1}, {'n': 2}], cursor='1')
+        self.set_created(plugin, 8 * 24 * 3600)
+        plugin.submit_events('t', [{'n': 3}], cursor='3')
+        fresh = [b['batch_id'] for _, b in plugin.spool.pending()][-1]
+        plugin.ack_queue.put({'target': 't', 'batch_id': fresh, 'status': 'ack'})
+        sent = self.drain_ids(plugin)
+        self.assertEqual(sent[0]['dropped_batches'], 2)
+        self.assertEqual(sent[0]['dropped_events'], 2)
+        self.assertEqual(sent[1]['batch_id'], fresh)
+        self.assertEqual(len(plugin.spool), 0)
+
+    def test_created_at_is_kept_across_retries_and_restart(self):
+        plugin = self.make(coalesce_max_events=1)
+        plugin.submit_events('t', [{'n': 1}], cursor='1')
+        created = plugin.spool.pending()[0][1]['created_at']
+        rebuilt = self.make()
+        self.assertEqual(rebuilt.spool.pending()[0][1]['created_at'], created)
+
+    def test_max_age_setting_is_in_days(self):
+        plugin = self.make(coalesce_max_events=1, AGENT_MAX_BATCH_AGE=1)
+        plugin.submit_events('t', [{'n': 1}], cursor='1')
+        self.set_created(plugin, 25 * 3600)
+        plugin.drain_spool(timeout=0.1)
+        self.assertEqual(plugin.event_queue.get_nowait()['dropped_batches'], 1)
+
+    def test_never_drop_plugin_drops_stale_batch_but_rewinds(self):
+        plugin = self.make(NeverDropPlugin, coalesce_max_events=1)
+        plugin.read_positions['t'] = '99'
+        plugin.acknowledged_positions['t'] = '5'
+        plugin.submit_events('t', [{'n': 1}], cursor='99')
+        self.set_created(plugin, 30 * 24 * 3600)
+        plugin.drain_spool(timeout=0.1)
+        self.assertEqual(len(plugin.spool), 0)
+        self.assertEqual(plugin.spool.dropped_batches, 0)
+        self.assertNotIn('t', plugin.read_positions)  # reread from the last ack
+
+    def test_indexer_too_old_nack_is_final_for_the_batch_only(self):
+        plugin = self.make(coalesce_max_events=1)
+        plugin.submit_events('t', [{'n': 1}], cursor='1')
+        batch_id = plugin.spool.pending()[0][1]['batch_id']
+        plugin.ack_queue.put({'target': 't', 'batch_id': batch_id, 'status': 'nack',
+                              'error': 'batch_too_old', 'retryable': False})
+        plugin.drain_spool(timeout=1)
+        self.assertEqual(len(plugin.spool), 0)
+        self.assertEqual(plugin.spool.dropped_batches, 1)
+        self.assertEqual(plugin.failed_targets, {})
+
+    def test_direct_delivery_stamps_created_at_and_expires_on_retry(self):
+        plugin = self.make(AGENT_MAX_BATCH_AGE=1)
+        batch = build_batch(agent=plugin.agent, target='t', cursor='1',
+                            events=[{'n': 1}], record_identities=['1'])
+        batch['created_at'] = time.time() - 2 * 86400
+        with self.assertRaises(BatchExpired):
+            plugin.deliver_batch(batch, timeout=0.1)
+        self.assertTrue(plugin.event_queue.empty())
+        fresh = build_batch(agent=plugin.agent, target='t', cursor='2',
+                            events=[{'n': 2}], record_identities=['2'])
+        plugin.ack_queue.put({'target': 't', 'batch_id': fresh['batch_id'], 'status': 'ack'})
+        plugin.deliver_batch(fresh, timeout=0.1)
+        self.assertIn('created_at', fresh)
 
 
 class WatchdogPluginTests(SimpleTestCase):
