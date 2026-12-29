@@ -6,6 +6,7 @@ This module contains unit tests for indexer models, consumers, and routing.
 import json
 import tempfile
 import asyncio
+import time
 from datetime import timedelta
 from pathlib import Path
 import sys
@@ -259,6 +260,7 @@ class CheckpointProtocolTests(TransactionTestCase):
             'agent_id': 'shipper-keycloak',
             'target': 'keycloak:realm-a',
             'batch_id': 'batch-1',
+            'created_at': time.time(),
             'cursor': '{"time":1,"ids":["event-1"]}',
             'events': [
                 {
@@ -312,6 +314,27 @@ class CheckpointProtocolTests(TransactionTestCase):
         event = Event.objects.get()
         self.assertEqual(event.index, 'tail')
         self.assertEqual(json.loads(event.data)['line'], 'application started\n')
+
+    def test_unbounded_batch_ages_are_rejected_before_any_write(self):
+        async def exercise():
+            communicator = await self._connect()
+            await communicator.send_json_to(self.resume)
+            await communicator.receive_json_from()
+            missing = dict(self.batch)
+            del missing['created_at']
+            invalid = (None, True, 'yesterday', float('nan'), float('inf'), time.time() + 3600)
+            payloads = [missing] + [dict(self.batch, created_at=value) for value in invalid]
+            for payload in payloads:
+                await communicator.send_json_to(payload)
+                reply = await communicator.receive_json_from()
+                self.assertEqual(reply['error'], 'invalid_created_at')
+                self.assertFalse(reply['retryable'])
+            await communicator.disconnect()
+
+        async_to_sync(exercise)()
+        self.assertFalse(Event.objects.exists())
+        self.assertFalse(BatchReceipt.objects.exists())
+        self.assertFalse(Checkpoint.objects.exists())
 
     def test_batch_must_follow_resume_and_match_bound_agent(self):
         async def exercise():

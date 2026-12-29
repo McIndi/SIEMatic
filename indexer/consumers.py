@@ -484,6 +484,19 @@ class EventConsumer(AsyncWebsocketConsumer):
         if not isinstance(events, list) or len(events) > max_events:
             raise ProtocolError('invalid_events')
 
+        # A receipt can safely expire only if every replay has a bounded age.
+        # Allow a little clock skew, well inside the one-day retention margin.
+        created_at = payload.get('created_at')
+        now = time.time()
+        if (
+            type(created_at) not in (int, float)
+            or not 0 < created_at <= now + 300
+        ):
+            raise ProtocolError('invalid_created_at')
+        max_age_days = getattr(settings, 'INDEXER_MAX_BATCH_AGE_DAYS', 7)
+        if now - created_at > max_age_days * 86400:
+            raise ProtocolError('batch_too_old')
+
         limit = getattr(settings, 'INDEXER_MAX_INFLIGHT_BATCHES', 8)
         if not _acquire_batch_slot(limit):
             # Never queue. The sender waits and retries the same batch.
