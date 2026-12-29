@@ -37,6 +37,13 @@ plugins have the same limit. See the [Pilot guide](../operations/pilot-guide.md)
 
 ### Agent spool settings
 
+Upgrade typed senders before enforcing the indexer age limit. Typed batches
+require `created_at` in Unix seconds. The agent uses the original file
+modification time for older spool files without this field, so preserve file
+times when moving a spool. Expired files follow the normal drop or rewind
+policy. A plugin that never drops keeps its backlog when the cap shrinks and
+stops accepting more until the backlog drains.
+
 The agent has a disk spool and batching for checkpointed plugins. No shipped
 plugin uses it yet, so the limit above still applies. These settings go in the
 plugin config.

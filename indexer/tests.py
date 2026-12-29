@@ -6,6 +6,7 @@ This module contains unit tests for indexer models, consumers, and routing.
 import json
 import tempfile
 import asyncio
+import time
 from datetime import timedelta
 from pathlib import Path
 import sys
@@ -259,6 +260,7 @@ class CheckpointProtocolTests(TransactionTestCase):
             'agent_id': 'shipper-keycloak',
             'target': 'keycloak:realm-a',
             'batch_id': 'batch-1',
+            'created_at': time.time(),
             'cursor': '{"time":1,"ids":["event-1"]}',
             'events': [
                 {
@@ -319,6 +321,7 @@ class CheckpointProtocolTests(TransactionTestCase):
             await communicator.send_json_to(self.resume)
             await communicator.receive_json_from()
             payload = dict(self.batch)
+            del payload['created_at']
             if created_at is not None:
                 payload['created_at'] = created_at
             await communicator.send_json_to(payload)
@@ -329,7 +332,6 @@ class CheckpointProtocolTests(TransactionTestCase):
         return async_to_sync(exercise)()
 
     def test_batch_older_than_max_age_gets_a_final_nack_and_is_counted(self):
-        import time
         from indexer import consumers
 
         before = consumers.stale_batches_refused()
@@ -340,16 +342,18 @@ class CheckpointProtocolTests(TransactionTestCase):
         self.assertEqual(Event.objects.count(), 0)
         self.assertEqual(consumers.stale_batches_refused(), before + 1)
 
-    def test_young_and_unstamped_batches_are_stored(self):
-        import time
-
+    def test_only_stamped_batches_are_stored(self):
         self.assertEqual(self._send_batch_with_age(time.time() - 3600)['type'], 'ack')
         self.batch['batch_id'] = 'batch-2'
-        self.assertEqual(self._send_batch_with_age(None)['type'], 'ack')
+        for invalid in (None, True, float('nan'), float('inf'), time.time() + 3600):
+            with self.subTest(invalid=invalid):
+                reply = self._send_batch_with_age(invalid)
+                self.assertEqual(reply['error'], 'invalid_created_at')
+                self.assertFalse(reply['retryable'])
+        self.assertEqual(Event.objects.count(), 1)
+        self.assertEqual(BatchReceipt.objects.count(), 1)
 
     def test_age_limit_follows_the_setting_and_bad_values_are_refused(self):
-        import time
-
         with override_settings(INDEXER_MAX_BATCH_AGE_DAYS=1):
             reply = self._send_batch_with_age(time.time() - 2 * 86400)
         self.assertEqual(reply['error'], 'batch_too_old')
@@ -660,7 +664,6 @@ class CheckpointProtocolTests(TransactionTestCase):
     @override_settings(INDEXER_MAX_INFLIGHT_BATCHES=8)
     def test_inflight_cap_answers_busy_and_every_batch_lands_once(self):
         import threading
-        import time
         from indexer import consumers
 
         real = consumers._persist_typed_batch

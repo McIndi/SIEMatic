@@ -500,6 +500,9 @@ class SenderProcessTests(SimpleTestCase):
         resume, envelope = map(json.loads, sent)
         self.assertEqual(resume['type'], 'resume')
         self.assertEqual(envelope['type'], 'batch')
+        self.assertEqual(
+            envelope['created_at'], plugin_process_manager._batch_envelope(batch)['created_at']
+        )
         self.assertEqual(envelope['target'], batch['_target'])
         self.assertNotIn('_target', envelope)
         self.assertNotIn('_agent', envelope)
@@ -1471,6 +1474,43 @@ class SpoolTests(SimpleTestCase):
         rebuilt = self.make()
         self.assertEqual([b['batch_id'] for _, b in rebuilt.spool.pending()], ids)
 
+    def test_legacy_spool_replays_with_original_id_and_write_time(self):
+        legacy = _record(1)
+        del legacy['created_at']
+        path = Path(self._tmp.name, '000000000001.batch')
+        path.write_text(json.dumps(legacy), encoding='utf-8')
+        written = time.time() - 3600
+        os.utime(path, (written, written))
+        expected = dict(legacy, created_at=path.stat().st_mtime)
+        self.assertEqual(self.make().spool.pending()[0][1], expected)
+        rebuilt = self.make()
+        self.ack_all(rebuilt)
+        self.assertEqual(self.drain_ids(rebuilt), [expected])
+        self.assertFalse(path.exists())
+
+    def test_expired_legacy_spool_uses_normal_expiry_path(self):
+        legacy = _record(1)
+        del legacy['created_at']
+        path = Path(self._tmp.name, '000000000001.batch')
+        path.write_text(json.dumps(legacy), encoding='utf-8')
+        written = time.time() - 8 * 86400
+        os.utime(path, (written, written))
+        plugin = self.make()
+        sent = self.drain_ids(plugin)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['dropped_batches'], 1)
+        self.assertEqual(plugin.spool.corrupt_batches, 0)
+
+    def test_transient_read_error_keeps_spool_file_for_retry(self):
+        plugin = self.make(coalesce_max_events=1)
+        plugin.submit_events('t', [{'n': 1}], cursor='1')
+        before = plugin.spool.pending()
+        with patch.object(plugin.spool, 'load', side_effect=PermissionError('busy')):
+            with self.assertRaises(PermissionError):
+                plugin.spool.pending()
+        self.assertEqual(plugin.spool.pending(), before)
+        self.assertEqual(plugin.spool.corrupt_batches, 0)
+
     def test_record_missing_fields_is_quarantined_and_later_files_replay(self):
         plugin = self.make(coalesce_max_events=1)
         plugin.submit_events('t', [{'n': 1}], cursor='1')
@@ -1526,6 +1566,29 @@ class SpoolTests(SimpleTestCase):
             self.assertLessEqual(corrupt, 250)
             self.assertEqual(spool.total_bytes(), corrupt)
 
+    def test_never_drop_restart_preserves_pending_batches_under_smaller_cap(self):
+        plugin = self.make(NeverDropPlugin, coalesce_max_events=1)
+        for n in range(3):
+            plugin.submit_events('t', [{'n': n, 'pad': 'x' * 300}], cursor=n)
+        before = plugin.spool.pending()
+        rebuilt = self.make(NeverDropPlugin, spool_max_bytes=1000, coalesce_max_events=1)
+        self.assertEqual(rebuilt.spool.pending(), before)
+        self.assertFalse(rebuilt.submit_events('t', [{'n': 3}], cursor=3))
+        self.assertEqual(rebuilt.spool.dropped_batches, 0)
+        self.ack_all(rebuilt)
+        self.assertEqual(self.drain_ids(rebuilt), [batch for _, batch in before])
+        self.assertTrue(rebuilt.flush_due())
+
+    def test_failed_publish_does_not_evict_pending_batches(self):
+        from agent.plugins.base import BatchSpool
+        spool = BatchSpool(self._tmp.name, 1000)
+        spool.add(_record(1, 400))
+        before = spool.pending()
+        with patch('agent.plugins.base.os.replace', side_effect=OSError('busy')):
+            self.assertFalse(spool.add(_record(2, 400)))
+        self.assertEqual(spool.pending(), before)
+        self.assertEqual(spool.dropped_batches, 0)
+
     def test_cap_is_recovered_on_open_and_holds_after_failed_eviction(self):
         from agent.plugins.base import BatchSpool
         with tempfile.TemporaryDirectory() as directory:
@@ -1538,7 +1601,15 @@ class SpoolTests(SimpleTestCase):
             self.assertGreater(small.dropped_batches, 0)
             # An eviction that fails: the new batch is not stored, cap holds.
             before = small.total_bytes()
-            with patch('agent.plugins.base.os.remove', side_effect=OSError('busy')):
+            oldest = small._path(small._names()[0])
+            real_remove = os.remove
+
+            def fail_oldest(path):
+                if path == oldest:
+                    raise OSError('busy')
+                real_remove(path)
+
+            with patch('agent.plugins.base.os.remove', side_effect=fail_oldest):
                 self.assertFalse(small.add(_record(9, 450)))
             self.assertLessEqual(small.total_bytes(), 1000)
             self.assertEqual(small.total_bytes(), before)

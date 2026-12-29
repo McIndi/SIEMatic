@@ -35,7 +35,7 @@ accept `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
 | `EMAIL_USE_TLS` | `False` | Upgrade the SMTP connection with STARTTLS. Mutually exclusive with `EMAIL_USE_SSL`. |
 | `INDEXER_CA_BUNDLE` | empty | CA certificate bundle used by agents to verify the indexer. |
 | `INDEXER_HOSTNAME` | `localhost` | Indexer hostname used by agent and indexer role settings. |
-| `INDEXER_MAX_BATCH_AGE_DAYS` | `7` | Oldest batch, in days since the agent created it, that the indexer stores. It refuses an older one with a final `nack` (`error: batch_too_old`, `retryable: false`) and logs a count. The agent drops that batch and counts it. Must be at least `AGENT_MAX_BATCH_AGE`, or settings fail to load. |
+| `INDEXER_MAX_BATCH_AGE_DAYS` | `7` | Oldest batch, in days since the agent created it, that the indexer stores. The indexer requires a Unix timestamp in seconds and rejects timestamps over five minutes ahead. It refuses an older one with a final `nack` (`error: batch_too_old`, `retryable: false`) and logs a count. The agent drops that batch and counts it. Must be at least `AGENT_MAX_BATCH_AGE`, or settings fail to load. |
 | `INDEXER_MAX_BATCH_EVENTS` | `500` | Most events the indexer accepts in one typed batch. |
 | `INDEXER_MAX_CURSOR_LENGTH` | `16384` | Longest cursor string, in characters, the indexer accepts in a typed batch. |
 | `INDEXER_MAX_FRAME_BYTES` | `1048576` | Largest WebSocket frame the indexer accepts, in bytes. |

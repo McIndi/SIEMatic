@@ -92,6 +92,8 @@ INDEXER_MAX_INFLIGHT_BATCHES = env_int('INDEXER_MAX_INFLIGHT_BATCHES', 8)
 # nack. The indexer limit must not be the shorter one, or it would refuse
 # batches an agent still means to send.
 INDEXER_MAX_BATCH_AGE_DAYS = env_int('INDEXER_MAX_BATCH_AGE_DAYS', 7)
+if INDEXER_MAX_BATCH_AGE_DAYS < 1:
+    raise ImproperlyConfigured('INDEXER_MAX_BATCH_AGE_DAYS must be positive.')
 if INDEXER_MAX_BATCH_AGE_DAYS < env_int('AGENT_MAX_BATCH_AGE', 7):
     raise ImproperlyConfigured(
         'INDEXER_MAX_BATCH_AGE_DAYS must be greater than or equal to '

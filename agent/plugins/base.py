@@ -133,8 +133,8 @@ def _is_valid_record(batch):
         and isinstance(batch.get('agent_id'), str)
         and isinstance(batch.get('cursor'), str)
         and isinstance(batch.get('events'), list) and batch['events']
-        and isinstance(batch.get('created_at'), (int, float))
-        and not isinstance(batch['created_at'], bool)
+        and type(batch.get('created_at')) in (int, float)
+        and 0 < batch['created_at'] <= time.time() + 300
     )
 
 
@@ -150,7 +150,7 @@ class BatchSpool:
     the spool. Drop counters live in ``counters.json`` and survive a restart.
     """
 
-    def __init__(self, directory, max_bytes):
+    def __init__(self, directory, max_bytes, *, drop_oldest=True):
         self.directory = directory
         self.max_bytes = int(max_bytes)
         os.makedirs(directory, exist_ok=True)
@@ -171,9 +171,10 @@ class BatchSpool:
         self._reported_batches = int(counters.get('reported_batches', 0))
         self._reported_events = int(counters.get('reported_events', 0))
         # A crash between publish and eviction, or a lower cap, can leave the
-        # spool over its cap. Bring it back now.
+        # spool over its cap. Never evict a no-drop plugin's backlog.
         self._trim_corrupt()
-        self._evict_to(self.max_bytes)
+        if drop_oldest:
+            self._evict_to(self.max_bytes)
 
     def _names(self):
         return sorted(n for n in os.listdir(self.directory) if n.endswith('.batch'))
@@ -239,16 +240,9 @@ class BatchSpool:
             names.pop(0)
 
     def _quarantine(self, name):
+        os.replace(self._path(name), self._path(name + '.corrupt'))
         self.corrupt_batches += 1
         logger.error('Corrupt spool file %s in %s, moved aside', name, self.directory)
-        try:
-            os.replace(self._path(name), self._path(name + '.corrupt'))
-        except OSError:
-            logger.exception('Could not move corrupt spool file %s', name)
-            try:
-                os.remove(self._path(name))
-            except OSError:
-                pass
         self._trim_corrupt()
 
     def pending(self):
@@ -257,7 +251,11 @@ class BatchSpool:
         for name in self._names():
             try:
                 batch = self.load(name)
-            except (OSError, ValueError):
+                # Older spool files were published once and never rewritten.
+                # Use that original write time on every restart, never "now".
+                if isinstance(batch, dict) and 'created_at' not in batch:
+                    batch['created_at'] = os.path.getmtime(self._path(name))
+            except ValueError:
                 self._quarantine(name)
                 continue
             if not _is_valid_record(batch):
@@ -306,16 +304,13 @@ class BatchSpool:
         """Write a batch. Return False when it cannot be stored now.
 
         Raises BatchTooLarge, before touching anything, when the batch alone is
-        bigger than the cap. The file is written first. Only then are older
-        batches evicted (drop mode), and the file is renamed into place. If
-        any step fails the temporary file is removed and the cap still holds.
+        bigger than the cap. Publish the new file before evicting older ones
+        so a failed write or rename cannot discard pending batches.
         """
         data = json.dumps(batch, ensure_ascii=False).encode('utf-8')
         if len(data) > self.max_bytes:
             raise BatchTooLarge(f'batch is {len(data)} bytes, spool cap is {self.max_bytes}')
-        if not drop_oldest and self._names() and (
-            self.total_bytes() + len(data) > self.max_bytes
-        ):
+        if not drop_oldest and self.total_bytes() + len(data) > self.max_bytes:
             return False
         name = f'{self._next:012d}.batch'
         temporary = self._path(name + '.tmp')
@@ -324,8 +319,6 @@ class BatchSpool:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            if drop_oldest and not self._evict_to(self.max_bytes - len(data)):
-                raise OSError('could not make room in the spool')
             os.replace(temporary, self._path(name))
         except OSError:
             logger.exception('Could not write spool file %s', name)
@@ -335,6 +328,11 @@ class BatchSpool:
                 pass
             return False
         self._next += 1
+        if drop_oldest and not self._evict_to(self.max_bytes):
+            # No room. Leave the buffer with the caller for retry. If the
+            # filesystem also refuses the rollback, propagate the error.
+            self.remove(name)
+            return False
         return True
 
     def remove(self, name):
@@ -412,6 +410,7 @@ class CheckpointedPlugin(ABC):
             self._spool = BatchSpool(
                 directory,
                 self.config.get('spool_max_bytes', DEFAULT_SPOOL_MAX_BYTES),
+                drop_oldest=self.spool_drop_oldest,
             )
         return self._spool
 
@@ -456,7 +455,7 @@ class CheckpointedPlugin(ABC):
         buffer['cursors'].extend(event_cursors)
         return self.flush_due()
 
-    def _chunks(self, target, buffer):
+    def _chunks(self, target, buffer, created_at):
         """Split a buffer into (events, cursors) chunks that fit the indexer.
 
         Size is measured on the exact text the sender transmits, so multibyte
@@ -475,7 +474,7 @@ class CheckpointedPlugin(ABC):
             frame = json.dumps(_batch_envelope({
                 'agent_id': self.agent['agent_id'], '_target': target,
                 'batch_id': placeholder, 'cursor': cursor,
-                'created_at': time.time(), 'events': [],
+                'created_at': created_at, 'events': [],
             }))
             # events: [] is two characters; n texts add (n-1) separators of 2.
             return len(frame.encode('utf-8')) - 2 + 2 + sum(
@@ -527,7 +526,8 @@ class CheckpointedPlugin(ABC):
             )
             if not due:
                 continue
-            chunks = self._chunks(target, buffer)
+            created_at = time.time()
+            chunks = self._chunks(target, buffer, created_at)
             stored_count = 0
             for events, cursors in chunks:
                 # A fresh random id per chunk. It is stored in the file, so a
@@ -540,7 +540,7 @@ class CheckpointedPlugin(ABC):
                     events=events,
                     record_identities=[],
                     batch_id=uuid.uuid4().hex,
-                    created_at=time.time(),
+                    created_at=created_at,
                 )
                 try:
                     stored = self.spool.add(batch, drop_oldest=self.spool_drop_oldest)
