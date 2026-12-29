@@ -9,7 +9,6 @@ import threading
 import time
 from datetime import datetime, timedelta
 from django.core.management.base import BaseCommand, CommandError
-from agent.management.commands.prune_batch_receipts import check_receipt_retention
 from django.utils.module_loading import import_string
 from django.conf import settings
 import django
@@ -106,6 +105,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        # Spawned children import this module before django.setup().
+        from agent.management.commands.prune_batch_receipts import check_receipt_retention
+
         plugin_name = options.get('plugin')
         if plugin_name:
             # Run specific plugin once for testing
